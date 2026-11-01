@@ -26,6 +26,7 @@ import {
   WatchUnavailableError,
 } from '@/watch/transport';
 import { watchRecoveryActions } from '@/watch/recovery';
+import { recordJsDiagnostic } from '@/watch/diagnostics';
 import { useSessionEditor } from '@/state/useSessionEditor';
 import { WatchWorkoutHandoff } from '@/components/WatchWorkoutHandoff';
 import { prescriptionGroups } from '@/utils/workoutExecution';
@@ -275,6 +276,13 @@ export default function WorkoutScreen() {
     if (!current || finishingRef.current) return;
     finishingRef.current = true;
     setFinishing(true);
+    // Each step lands in the diagnostics log, so a Finish that hangs shows where.
+    const step = (name: string, data: object = {}) =>
+      void recordJsDiagnostic('js.finish', {
+        sessionId: current.id,
+        data: { step: name, ...data },
+      });
+    step('start');
     let finished: WorkoutSession;
     let checkingWatch = true;
     try {
@@ -282,11 +290,14 @@ export default function WorkoutScreen() {
         throw new Error(
           'Some phone edits could not be saved. Review the latest values before finishing.',
         );
+      step('edits saved');
       // Shared mode freezes both screens and imports through the watch checkpoint;
       // a legacy handoff takes control with the v1 pause.
       try {
         await beginFinish(current.id);
+        step('watch confirmed');
       } catch (error) {
+        step('watch not confirmed', { error: String(error) });
         if (
           !(error instanceof WatchUnavailableError) ||
           !window.confirm(
@@ -294,6 +305,7 @@ export default function WorkoutScreen() {
           )
         )
           throw error;
+        step('finish without watch');
         // The queued freeze and closure stay in the outbox for the watch.
         await allowOfflinePhoneControl(current.id);
         if ((await watchRecoveryActions(current.id)).length)
@@ -311,10 +323,12 @@ export default function WorkoutScreen() {
       };
       checkingWatch = false;
       finished = await completeSession(finished);
+      step('saved');
       await completeFinish(current.id).catch(() => {});
       rest.stop();
       void reconcileWatchInbox().catch(() => {});
     } catch (error) {
+      step('failed', { error: String(error) });
       // Cancelled or failed finishing restores normal shared editing.
       void cancelFinish(current.id, '').catch(() => {});
       finishingRef.current = false;

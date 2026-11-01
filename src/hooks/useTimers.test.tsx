@@ -2,7 +2,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useRestTimer } from './useTimers';
-import type { RestTimer } from './useTimers';
+import type { RestSource, RestTimer } from './useTimers';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: ReturnType<typeof createRoot>;
@@ -59,5 +59,29 @@ describe('rest deadline and alert lifecycle', () => {
     expect(timer.remaining).toBe(59);
     act(() => vi.advanceTimersByTime(59_000));
     expect(complete).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('external (native coordinator) deadline', () => {
+  let source: RestSource;
+  function Mirror() {
+    timer = useRestTimer({ vibrate: false, onComplete: complete, source });
+    return null;
+  }
+
+  it('closes at zero when an "ended" update re-stamps the deadline (screen unlock)', () => {
+    const start = Date.now();
+    source = { endsAt: start + 60_000, total: 60, key: 'rest-1' };
+    act(() => root.render(<Mirror />));
+    // Screen locked past the deadline; unlocking ticks to zero first...
+    vi.setSystemTime(start + 90_000);
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    expect(timer.remaining).toBe(0);
+    // ...then the queued native "ended" view arrives, stamped with a new time.
+    source = { endsAt: start + 61_000, total: 60, key: 'rest-1' };
+    act(() => root.render(<Mirror />));
+    act(() => vi.advanceTimersByTime(1_000));
+    expect(timer.remaining).toBeNull();
+    expect(complete).toHaveBeenCalledTimes(1);
   });
 });

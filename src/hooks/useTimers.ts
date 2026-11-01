@@ -83,10 +83,12 @@ export function useRestTimer(
     }
     // A new or moved external deadline may alert again, like start/add do locally.
     if (source && endsAt > Date.now()) notified.current = false;
+    let closing = false;
     const tick = () => {
       const left = Math.max(0, Math.ceil((endsAt - Date.now()) / 1000));
       setRemaining(left);
-      if (left <= 0 && !notified.current) {
+      if (left > 0) return;
+      if (!notified.current) {
         notified.current = true;
         const { vibrate = true, sound = false, onComplete } = optionsRef.current;
         if (vibrate && typeof navigator !== 'undefined' && navigator.vibrate) {
@@ -94,14 +96,19 @@ export function useRestTimer(
         }
         if (sound) playBeep();
         onComplete?.();
-        // Held in a ref and cleared below: starting a new rest inside this
-        // 900ms window would otherwise be cancelled by the previous one's
-        // orphaned dismissal — exactly when the buzz says "go again".
-        dismissTimeout.current = window.setTimeout(
-          () => (sourceKey ? setDismissed(sourceKey) : setEndsAt(null)),
-          900,
-        );
       }
+      // Close even when the alert already fired: the native "ended" update re-stamps
+      // the deadline (new sourceKey) and its cleanup cancels the earlier close, which
+      // left the overlay stuck at 0:00 after unlocking the screen.
+      if (closing) return;
+      closing = true;
+      // Held in a ref and cleared below: starting a new rest inside this
+      // 900ms window would otherwise be cancelled by the previous one's
+      // orphaned dismissal — exactly when the buzz says "go again".
+      dismissTimeout.current = window.setTimeout(
+        () => (sourceKey ? setDismissed(sourceKey) : setEndsAt(null)),
+        900,
+      );
     };
     tick();
     const id = window.setInterval(tick, 250);
