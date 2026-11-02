@@ -28,7 +28,7 @@ fun IdleScreen(busy: Boolean, onRefresh: () -> Unit, onSettings: () -> Unit) {
     }) {
         if (!isCompactScreen()) Image(painterResource(R.drawable.ic_ironpath), contentDescription = "Ironpath", Modifier.size(40.dp))
         Text("No workout on watch", style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
-        Text("Start one on your phone and tap Send to watch", style = MaterialTheme.typography.bodySmall,
+        Text("Start one on your phone and it appears here", style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
         FilledTonalIconButton(onClick = onSettings, modifier = Modifier.size(IconButtonDefaults.SmallButtonSize)) { Icon(Icons.Filled.Settings, contentDescription = "Settings") }
     }
