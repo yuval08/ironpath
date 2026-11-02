@@ -15,6 +15,7 @@ import {
   watchSelection,
   watchSyncStatus,
   WatchReviewRequiredError,
+  WatchTimeoutError,
   WatchUnavailableError,
 } from './transport';
 import { packet } from './protocol';
@@ -27,6 +28,7 @@ const native = vi.hoisted(() => ({
   publishWorkout: vi.fn(),
   controlWorkout: vi.fn(),
   compat: vi.fn(),
+  recordDiagnostic: vi.fn(),
 }));
 const rest = vi.hoisted(() => ({ closeCoordinatedRest: vi.fn() }));
 vi.mock('@/utils/watchLink', async (original) => ({
@@ -410,6 +412,10 @@ describe('workout switching', () => {
       body: { state: 'rejected', reason: '', code: 'pending' },
     };
     const count = published.length;
+    // Retries are rate limited like every other publish.
+    await reconcileWatchInbox();
+    expect(published).toHaveLength(count);
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5_000);
     await reconcileWatchInbox();
     expect(published).toHaveLength(count + 1);
     expect((await watchSelection())!.snapshotId).toBe(published.at(-1)!.id);
@@ -456,10 +462,180 @@ describe('stale freeze release', () => {
     await releaseStaleFreeze(session.id);
     expect(unfreezes()).toMatchObject([{ body: { freezeId: freeze.id } }]);
   });
-  it('keeps the freeze of an explicit offline finish queued', async () => {
-    const { session } = await frozen('finish', { offline: true });
+  it('keeps the freeze of an offline finish in progress, releases one a killed app left', async () => {
+    const { session, freeze } = await frozen('finish', { offline: true });
+    await db.meta.put({
+      key: 'watch:selected',
+      value: { ...(await watchSelection())!, freeze: { ...freeze, since: Date.now() } },
+    });
     await releaseStaleFreeze(session.id);
     expect(unfreezes()).toEqual([]);
+    // Older than the barrier and no finish running: the app died before completeSession.
+    await db.meta.put({
+      key: 'watch:selected',
+      value: { ...(await watchSelection())!, freeze },
+    });
+    await releaseStaleFreeze(session.id);
+    expect(unfreezes()).toMatchObject([{ body: { freezeId: freeze.id } }]);
+    expect(await watchSelection()).toMatchObject({ freeze: null, offline: false });
+  });
+  it('drops a freeze and offline flag a closed selection kept, without unfreezing', async () => {
+    const { freeze } = await frozen('finish', { offline: true, owner: 'closed' });
+    await releaseStaleFreeze('');
+    expect(controls).toEqual([]);
+    expect(await watchSelection()).toMatchObject({ owner: 'closed', freeze: null, offline: false });
+    expect(native.recordDiagnostic).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'js.freeze.stale',
+        data: expect.objectContaining({ freezeId: freeze.id }),
+      }),
+    );
+  });
+  it('closes a workout completed before its closure was queued', async () => {
+    const { session } = await frozen('finish', { offline: true });
+    await completeSession((await getSession(session.id))!);
+    await releaseStaleFreeze('');
+    expect(controls.map((c) => (c.body as ControlV2).action)).toEqual(['closed']);
+    expect(await watchSelection()).toMatchObject({ owner: 'closed', freeze: null, offline: false });
+    expect(rest.closeCoordinatedRest).toHaveBeenCalledWith(session.id, 'finish');
+  });
+});
+
+describe('bug scan 2026-11-01', () => {
+  const editNotes = async (sessionId: string, notes: string) =>
+    saveSession({ ...(await getSession(sessionId))!, sessionNotes: notes });
+
+  it('backs off failed snapshot publishes 1 s → 30 s and resets on success', async () => {
+    const { session } = await sharedSession();
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start + 5_000);
+    native.publishWorkout.mockRejectedValue(new Error('peers timed out'));
+    const attempts = () => native.publishWorkout.mock.calls.length;
+    const base = attempts();
+    await editNotes(session.id, 'changed');
+    await reconcileWatchInbox();
+    expect(attempts()).toBe(base + 1);
+    // Retried at 1 s, then 2 s, never on every reconcile in between.
+    await reconcileWatchInbox();
+    clock.mockReturnValue(start + 5_900);
+    await reconcileWatchInbox();
+    expect(attempts()).toBe(base + 1);
+    clock.mockReturnValue(start + 6_000);
+    await reconcileWatchInbox();
+    expect(attempts()).toBe(base + 2);
+    clock.mockReturnValue(start + 7_500);
+    await reconcileWatchInbox();
+    expect(attempts()).toBe(base + 2);
+    clock.mockReturnValue(start + 8_000);
+    await reconcileWatchInbox();
+    expect(attempts()).toBe(base + 3);
+    expect(native.recordDiagnostic).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'js.publish.failed',
+        data: expect.objectContaining({ failures: 3, retryMs: 4_000 }),
+      }),
+    );
+    // Many failures later the wait stops at 30 s.
+    let t = 8_000;
+    for (let step = 0; step < 6; step++) {
+      t += 30_000;
+      clock.mockReturnValue(start + t);
+      await reconcileWatchInbox();
+    }
+    const capped = attempts();
+    expect(capped).toBe(base + 9);
+    clock.mockReturnValue(start + t + 29_000);
+    await reconcileWatchInbox();
+    expect(attempts()).toBe(capped);
+    native.publishWorkout.mockImplementation(async ({ packet: message }) => {
+      published.push(message);
+    });
+    clock.mockReturnValue(start + t + 30_000);
+    await reconcileWatchInbox();
+    expect(attempts()).toBe(capped + 1);
+    expect((await watchSelection())!.digest).toBe(
+      `${(await getSession(session.id))!.syncRevision}||`,
+    );
+    // Success restores the 1 s interval.
+    await editNotes(session.id, 'again');
+    clock.mockReturnValue(start + t + 31_000);
+    await reconcileWatchInbox();
+    expect(attempts()).toBe(capped + 2);
+  });
+
+  it('does not republish the snapshot on every barrier step', async () => {
+    const { session, snapshot } = await sharedSession();
+    const count = published.length;
+    // The ACK arrives late, and the import changes the revision mid-barrier.
+    onControl = (message) => {
+      const body = message.body as ControlV2;
+      setTimeout(() => {
+        state.inbox.push({ peer: 'watch', packet: mutationFor(snapshot, 1) });
+        state.controlConfirmation = {
+          id: message.id,
+          body: {
+            state: 'received',
+            reason: '',
+            code: 'ok',
+            deviceId,
+            sequence: 1,
+            freezeId: body.freezeId,
+          },
+        };
+      }, 1_200);
+    };
+    await beginFinish(session.id);
+    expect(published).toHaveLength(count);
+  });
+
+  it('caps the finish barrier when native calls stall', async () => {
+    const { session } = await sharedSession();
+    native.inspectWorkout.mockImplementation(
+      () =>
+        new Promise((resolve) =>
+          setTimeout(() => resolve({ ...state, inbox: [], compat: state.compat }), 1_500),
+        ),
+    );
+    const began = Date.now();
+    const error = await beginFinish(session.id, 300).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(WatchTimeoutError);
+    expect(error).toBeInstanceOf(WatchUnavailableError);
+    expect(Date.now() - began).toBeLessThan(1_000);
+    // Let the abandoned barrier settle on its own deadline before the next test.
+    await new Promise((resolve) => setTimeout(resolve, 3_500));
+  }, 10_000);
+
+  it('sends a fresh freeze instead of reusing one a previous evening left behind', async () => {
+    const { session } = await sharedSession();
+    const old = {
+      id: crypto.randomUUID(),
+      reason: 'finish',
+      controlId: crypto.randomUUID(),
+      phase: 'freezing',
+      since: Date.now() - 3_600_000,
+    };
+    await db.meta.put({
+      key: 'watch:selected',
+      value: { ...(await watchSelection())!, freeze: old },
+    });
+    watchFreezesWith(0);
+    const { freezeId } = await beginFinish(session.id);
+    expect(freezeId).not.toBe(old.id);
+    expect(controls.at(-1)).toMatchObject({ body: { action: 'freeze', freezeId } });
+  });
+
+  it('a reconcile that closes the finished workout first clears its freeze and offline flag', async () => {
+    const { session } = await sharedSession();
+    watchFreezesWith(0);
+    await beginFinish(session.id);
+    await allowOfflinePhoneControl(session.id);
+    await completeSession((await getSession(session.id))!);
+    // The 2 s poll wins the race against completeFinish.
+    await reconcileWatchInbox();
+    expect(await watchSelection()).toMatchObject({ owner: 'closed', freeze: null, offline: false });
+    await completeFinish(session.id);
+    expect(await watchSelection()).toMatchObject({ owner: 'closed', freeze: null, offline: false });
+    expect(controls.filter((c) => (c.body as ControlV2).action === 'closed')).toHaveLength(1);
   });
 });
 

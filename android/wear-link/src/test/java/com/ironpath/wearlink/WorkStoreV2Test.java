@@ -491,4 +491,95 @@ public class WorkStoreV2Test {
         assertEquals("active", view().getString("phase"));
         assertEquals("00000000-0000-4000-8000-000000000002", view().getJSONObject("workout").getString("epoch"));
     }
+
+    private int events(String type) {
+        JSONArray all = Diagnostics.recent(context, null, 1000);
+        int n = 0;
+        for (int i = 0; i < all.length(); i++) if (all.optJSONObject(i).optString("type").equals(type)) n++;
+        return n;
+    }
+    private static Clock at(long elapsed) { return new Clock(elapsed, NOW.wall + elapsed - NOW.elapsed, NOW.boot); }
+    private int due(long elapsed) throws Exception { return watch.dueOutgoing(at(elapsed)).getJSONArray("rows").length(); }
+
+    @Test public void unacknowledgedRowsAreResentWithBackoffNotOnEveryFlush() throws Exception {
+        deliver(1);
+        log("set-1", 8);
+        int pending = watch.outgoing(NOW).length();
+        assertTrue(pending >= 3); // mutation, restOp, status
+        assertEquals(pending, due(100_000));            // new rows go out at once
+        assertEquals(0, due(100_500));                  // ... and not again on the next trigger
+        assertEquals(pending, watch.dueOutgoing(at(100_900)).getInt("throttled"));
+        assertEquals(pending, due(102_000));            // first retry after 2 s
+        assertEquals(0, due(105_000));                  // then 4 s
+        assertEquals(pending, due(106_000));
+        assertEquals(0, due(106_500));
+        // A new row is never held back by older ones' backoff.
+        watch.logSet("set-2", V2.state(), V2.state().put("reps", 7), NOW.elapsed, NOW.wall, NOW.boot);
+        assertTrue(due(106_600) >= 2); // its mutation, and the status that replaced the old one
+        // Reconnect (capability change / freeze): every row is due again 1 s after its last send.
+        watch.retryReceivedCommands();
+        assertEquals(0, due(106_700));
+        assertEquals(watch.outgoing(NOW).length(), due(107_700));
+        // A new boot invalidates the elapsed anchors.
+        assertEquals(watch.outgoing(NOW).length(), watch.dueOutgoing(new Clock(10, NOW.wall, NOW.boot + 1)).getJSONArray("rows").length());
+    }
+
+    @Test public void backoffIsCappedAtOneMinuteAndSettledRowsLeaveTheMap() throws Exception {
+        deliver(1);
+        long t = 100_000;
+        assertEquals(1, due(t)); // the status
+        for (int i = 0; i < 8; i++) { t += 60_000; assertEquals(1, due(t)); }
+        assertEquals(0, due(t + 59_000));
+        WorkProtocol status = V2.outgoing(watch, "status", NOW);
+        watch.receive("phone", status.acknowledgement("received", "ok", ""), true);
+        assertEquals(0, watch.dueOutgoing(at(t + 120_000)).getInt("throttled"));
+        assertEquals("{}", watch.state("outboxSent"));
+    }
+
+    @Test public void aRedeliveredSnapshotIsAckedWithoutReapplyingOrReanchoringTheClock() throws Exception {
+        WorkProtocol snapshot = V2.snapshot(V2.snapshotBody("session1", 1, 1, V2.steps()));
+        phone.publish("watch", snapshot);
+        watch.receive("phone", snapshot, true);
+        String anchor = watch.state("snapshotReceived");
+        WorkProtocol status = V2.outgoing(watch, "status", NOW);
+        int snapshots = events("sync.snapshot");
+        watch.fixedClock = at(130_000);
+        for (int i = 0; i < 10; i++) {
+            WorkProtocol ack = watch.receive("phone", snapshot, true);
+            assertEquals("received", ack.body.getString("state"));
+            assertTrue(watch.duplicate);
+        }
+        assertEquals("the workout clock keeps running from the first receipt", anchor, watch.state("snapshotReceived"));
+        assertEquals(status.id, V2.outgoing(watch, "status", watch.fixedClock).id);
+        assertEquals(snapshots, events("sync.snapshot"));
+        assertEquals("1st and 10th copy only", 2, events("sync.duplicate"));
+        // A new snapshot is still applied.
+        watch.receive("phone", V2.snapshot(2), true);
+        assertFalse(watch.duplicate);
+        assertNotEquals(anchor, watch.state("snapshotReceived"));
+    }
+
+    @Test public void statusFromAnUnknownWatchIsRejectedAsStaleAndUnchangedStatusIsNotAChange() throws Exception {
+        deliver(1);
+        WorkProtocol status = V2.outgoing(watch, "status", NOW);
+        WorkProtocol stale = phone.receive("stranger", status, false);
+        assertEquals("rejected", stale.body.getString("state"));
+        assertEquals("stale", stale.body.getString("code"));
+        assertEquals("ok", phone.receive("watch", status, false).body.getString("code"));
+        // The rejected ACK is terminal for the sender: the row is no longer pending.
+        watch.receive("phone", stale, true);
+        assertNull(V2.outgoing(watch, "status", NOW));
+        WorkProtocol again = new WorkProtocol(2, V2.uuid(), "status", new JSONObject(status.body.toString()).put("measuredAtWall", NOW.wall + 5));
+        phone.receive("watch", again, false);
+        assertTrue("only the measurement time differs", phone.duplicate);
+    }
+
+    @Test public void anIdenticalPendingStatusKeepsItsIdAcrossHellos() throws Exception {
+        deliver(1);
+        WorkProtocol status = V2.outgoing(watch, "status", NOW);
+        watch.receive("phone", V2.hello("phone", V2.PHONE_ID, false), true);
+        assertEquals(status.id, V2.outgoing(watch, "status", NOW).id);
+        log("set-1", 8);
+        assertNotEquals(status.id, V2.outgoing(watch, "status", NOW).id);
+    }
 }

@@ -27,6 +27,7 @@ class RestTimerService : Service() {
     override fun onCreate() {
         super.onCreate()
         RestRuntime.channels(this)
+        DebugTrace.record(this, "debug.service", "service" to "rest", "event" to "create")
         ContextCompat.registerReceiver(this, changed, IntentFilter(RestRuntime.CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED)
     }
 
@@ -60,6 +61,7 @@ class RestTimerService : Service() {
     }
 
     override fun onDestroy() {
+        DebugTrace.record(this, "debug.service", "service" to "rest", "event" to "destroy")
         handler.removeCallbacksAndMessages(null)
         unregisterReceiver(changed)
         wakeLock?.let { if (it.isHeld) it.release() }

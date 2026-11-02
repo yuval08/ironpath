@@ -1,5 +1,5 @@
 import { version as appVersion } from '../../package.json';
-import { db } from '@/db/db';
+import { db, SETTINGS_ID } from '@/db/db';
 import { WatchLink, watchCompat, watchLinkSupported } from '@/utils/watchLink';
 import type { WatchCompat, WatchWorkReport } from '@/utils/watchLink';
 import {
@@ -12,10 +12,11 @@ import {
   WATCH_CONTROL_KEY,
 } from './sessionSync';
 import { packet } from './protocol';
-import type { ControlV2, WatchSnapshot, WatchSnapshotV2 } from './protocol';
+import type { ControlV2, WatchSnapshot, WatchSnapshotV2, WorkPacket } from './protocol';
 import { watchRecoveryActions } from './recovery';
 import { openReviews } from './reviews';
 import { closeCoordinatedRest } from './restCoordinator';
+import { recordJsDiagnostic } from './diagnostics';
 
 export interface WatchSelection {
   sessionId: string;
@@ -42,6 +43,8 @@ export interface WatchSelection {
 }
 
 export class WatchUnavailableError extends Error {}
+/** The finish barrier ran out of time; the watch may still answer later. */
+export class WatchTimeoutError extends WatchUnavailableError {}
 export class WatchReviewRequiredError extends Error {
   constructor(
     message: string,
@@ -89,6 +92,30 @@ function serialized<T>(work: () => Promise<T>): Promise<T> {
 let draining: Promise<void> | null = null;
 export async function watchSelection(): Promise<WatchSelection | undefined> {
   return (await db.meta.get(WATCH_SELECTED_KEY))?.value as WatchSelection | undefined;
+}
+
+/** Every selection write: a closed selection never keeps a freeze or the offline override. */
+async function putSelection(selection: WatchSelection): Promise<WatchSelection> {
+  const value =
+    selection.owner === 'closed' ? { ...selection, freeze: null, offline: false } : selection;
+  await db.meta.put({ key: WATCH_SELECTED_KEY, value });
+  return value;
+}
+
+/**
+ * Re-reads the stored selection and merges `patch` into it. Work that awaited native
+ * calls since its own read cannot write back an older freeze, offline flag or owner.
+ */
+async function patchSelection(
+  base: Pick<WatchSelection, 'sessionId' | 'epoch'>,
+  patch: Partial<WatchSelection>,
+): Promise<WatchSelection | undefined> {
+  return db.transaction('rw', db.meta, async () => {
+    const fresh = await watchSelection();
+    if (!fresh || fresh.sessionId !== base.sessionId || fresh.epoch !== base.epoch)
+      return undefined;
+    return putSelection({ ...fresh, ...patch });
+  });
 }
 async function nextControlRevision(): Promise<number> {
   return db.transaction('rw', db.meta, async () => {
@@ -152,18 +179,50 @@ async function sharedDigest(sessionId: string, freezeId: string | null | undefin
   return digestOf(session?.syncRevision ?? 0, reviews, freezeId);
 }
 
-const lastSharedPublish = new Map<string, number>();
+const PUBLISH_INTERVAL_MS = 1000;
+const PUBLISH_MAX_BACKOFF_MS = 30_000;
+/** Last shared publish attempt per session; failures back off 1 s → 30 s, success resets. */
+const sharedPublish = new Map<string, { at: number; failures: number }>();
+const publishWait = (failures: number) =>
+  failures
+    ? Math.min(PUBLISH_MAX_BACKOFF_MS, PUBLISH_INTERVAL_MS * 2 ** (failures - 1))
+    : PUBLISH_INTERVAL_MS;
+/** Change-driven publishes: at most once per second, and backing off after failures. */
+function publishDue(sessionId: string): boolean {
+  const last = sharedPublish.get(sessionId);
+  return !last || Date.now() - last.at >= publishWait(last.failures);
+}
+
 async function publishShared(
   sessionId: string,
   freeze: WatchSelection['freeze'],
 ): Promise<{ id: string; snapshot: WatchSnapshotV2; digest: string }> {
-  const snapshot = await createWatchSnapshotV2(sessionId, {
-    freeze: freeze ? { id: freeze.id, reason: freeze.reason } : null,
-    phone: await phoneVersion(),
-  });
-  const message = packet('snapshot', snapshot, crypto.randomUUID(), 2);
-  await WatchLink.publishWorkout({ packet: message });
-  lastSharedPublish.set(sessionId, Date.now());
+  const failures = sharedPublish.get(sessionId)?.failures ?? 0;
+  // Recorded before the attempt, so a publish that hangs is not retried meanwhile.
+  sharedPublish.set(sessionId, { at: Date.now(), failures });
+  let snapshot: WatchSnapshotV2;
+  let message: WorkPacket;
+  try {
+    snapshot = await createWatchSnapshotV2(sessionId, {
+      freeze: freeze ? { id: freeze.id, reason: freeze.reason } : null,
+      phone: await phoneVersion(),
+    });
+    message = packet('snapshot', snapshot, crypto.randomUUID(), 2);
+    await WatchLink.publishWorkout({ packet: message });
+  } catch (error) {
+    sharedPublish.set(sessionId, { at: Date.now(), failures: failures + 1 });
+    void recordJsDiagnostic('js.publish.failed', {
+      sessionId,
+      data: {
+        failures: failures + 1,
+        retryMs: publishWait(failures + 1),
+        error: String(error).slice(0, 160),
+      },
+    });
+    throw error;
+  }
+  sharedPublish.set(sessionId, { at: Date.now(), failures: 0 });
+  if (failures) void recordJsDiagnostic('js.publish.recovered', { sessionId, data: { failures } });
   // From the snapshot itself: an edit committed while publishing still differs and republishes.
   const digest = digestOf(
     snapshot.revision,
@@ -177,19 +236,16 @@ async function publishShared(
 async function selectShared(sessionId: string): Promise<string> {
   await nextControlRevision();
   const published = await publishShared(sessionId, null);
-  await db.meta.put({
-    key: WATCH_SELECTED_KEY,
-    value: {
-      sessionId,
-      epoch: published.snapshot.epoch,
-      snapshotId: published.id,
-      revision: published.snapshot.revision,
-      confirmed: false,
-      offline: false,
-      mode: 'shared',
-      digest: published.digest,
-      freeze: null,
-    } satisfies WatchSelection,
+  await putSelection({
+    sessionId,
+    epoch: published.snapshot.epoch,
+    snapshotId: published.id,
+    revision: published.snapshot.revision,
+    confirmed: false,
+    offline: false,
+    mode: 'shared',
+    digest: published.digest,
+    freeze: null,
   });
   return published.id;
 }
@@ -267,8 +323,8 @@ export function reconcileWatchInbox(): Promise<void> {
           selected?.snapshotId === published.id ||
           (selected?.sessionId === body.sessionId && selected.epoch === body.epoch)
         ) {
-          selected!.owner = 'closed';
-          await db.meta.put({ key: WATCH_SELECTED_KEY, value: selected! });
+          // Re-read: completeFinish may have changed it while the closure was sent.
+          await patchSelection(selected!, { owner: 'closed' });
         }
       }
     }
@@ -296,7 +352,7 @@ export function reconcileWatchInbox(): Promise<void> {
         report.confirmation.body.state === 'received'
       ) {
         selected.confirmed = true;
-        await db.meta.put({ key: WATCH_SELECTED_KEY, value: selected });
+        await patchSelection(selected, { confirmed: true });
       }
       const session = await db.sessions.get(selected.sessionId);
       if (
@@ -307,10 +363,7 @@ export function reconcileWatchInbox(): Promise<void> {
         try {
           const snapshot = await createWatchSnapshot(session.id);
           await WatchLink.publishWorkout({ packet: packet('snapshot', snapshot) });
-          await db.meta.put({
-            key: WATCH_SELECTED_KEY,
-            value: { ...selected, revision: snapshot.revision },
-          });
+          await patchSelection(selected, { revision: snapshot.revision });
         } catch (error) {
           console.warn('[watch] snapshot refresh waits for reconnect', error);
         }
@@ -348,17 +401,14 @@ export async function sendWorkoutToWatch(sessionId: string): Promise<string> {
     const snapshot = await createWatchSnapshot(sessionId);
     const message = packet('snapshot', snapshot);
     await WatchLink.publishWorkout({ packet: message });
-    await db.meta.put({
-      key: WATCH_SELECTED_KEY,
-      value: {
-        sessionId,
-        epoch: snapshot.epoch,
-        snapshotId: message.id,
-        revision: snapshot.revision,
-        confirmed: false,
-        owner: 'watch',
-        offline: false,
-      } satisfies WatchSelection,
+    await putSelection({
+      sessionId,
+      epoch: snapshot.epoch,
+      snapshotId: message.id,
+      revision: snapshot.revision,
+      confirmed: false,
+      owner: 'watch',
+      offline: false,
     });
     return message.id;
   });
@@ -380,9 +430,7 @@ export async function takePhoneControl(sessionId: string): Promise<void> {
     if (selected.owner === 'phone' && !selected.offline) return undefined;
     if (selected.owner === 'pausing' && selected.controlId) return selected;
     const controlId = await sendControl(selected.epoch, sessionId, 'phone');
-    const next = { ...selected, owner: 'pausing' as const, controlId };
-    await db.meta.put({ key: WATCH_SELECTED_KEY, value: next });
-    return next;
+    return putSelection({ ...selected, owner: 'pausing', controlId });
   });
   if (!request) return;
   for (let i = 0; i < 16; i++) {
@@ -402,19 +450,16 @@ export async function takePhoneControl(sessionId: string): Promise<void> {
       if (last >= ack.body.sequence!) {
         await serialized(async () => {
           const current = await watchSelection();
-          if (current?.controlId !== request.controlId)
+          if (!current || current.controlId !== request.controlId)
             throw new Error('Watch control changed. Retry.');
-          await db.meta.put({
-            key: WATCH_SELECTED_KEY,
-            value: {
-              ...current,
-              owner: 'phone',
-              offline: false,
-              restTransfer:
-                ack.body.restRemainingMs && ack.body.restRemainingMs > 0
-                  ? { id: ack.id, seconds: Math.ceil(ack.body.restRemainingMs / 1000) }
-                  : undefined,
-            },
+          await putSelection({
+            ...current,
+            owner: 'phone',
+            offline: false,
+            restTransfer:
+              ack.body.restRemainingMs && ack.body.restRemainingMs > 0
+                ? { id: ack.id, seconds: Math.ceil(ack.body.restRemainingMs / 1000) }
+                : undefined,
           });
         });
         return;
@@ -432,12 +477,11 @@ export async function allowOfflinePhoneControl(sessionId: string): Promise<void>
   await serialized(async () => {
     const selected = await watchSelection();
     if (selected?.sessionId === sessionId)
-      await db.meta.put({
-        key: WATCH_SELECTED_KEY,
-        value: isSharedSelection(selected)
+      await putSelection(
+        isSharedSelection(selected)
           ? { ...selected, offline: true }
           : { ...selected, owner: 'phone', offline: true },
-      });
+      );
   });
 }
 
@@ -461,7 +505,7 @@ export async function consumeTransferredRest(
     )
       throw new Error('That paused rest is no longer available.');
     const seconds = selected.restTransfer.seconds;
-    await db.meta.put({ key: WATCH_SELECTED_KEY, value: { ...selected, restTransfer: undefined } });
+    await putSelection({ ...selected, restTransfer: undefined });
     return seconds;
   });
 }
@@ -477,15 +521,13 @@ async function refreshShared(selected: WatchSelection, report: WatchWorkReport):
   if (confirmation?.id === current.snapshotId) {
     if (confirmation.body.state === 'received' && !current.confirmed) {
       current = { ...current, confirmed: true };
-      await db.meta.put({ key: WATCH_SELECTED_KEY, value: current });
+      await patchSelection(current, { confirmed: true });
     } else if (confirmation.body.state === 'rejected' && confirmation.body.code === 'pending') {
       // The watch still holds unimported work from the previous session; retry.
+      if (barriers || !publishDue(current.sessionId)) return;
       try {
         const published = await publishShared(current.sessionId, current.freeze);
-        await db.meta.put({
-          key: WATCH_SELECTED_KEY,
-          value: { ...current, snapshotId: published.id, digest: published.digest },
-        });
+        await patchSelection(current, { snapshotId: published.id, digest: published.digest });
       } catch (error) {
         console.warn('[watch] switch retry waits for reconnect', error);
       }
@@ -494,24 +536,31 @@ async function refreshShared(selected: WatchSelection, report: WatchWorkReport):
   }
   const session = await db.sessions.get(current.sessionId);
   if (!current.confirmed || session?.status !== 'inProgress') return;
+  // The barrier reconciles every step to import; it does not need a snapshot each time.
+  if (barriers) return;
   if ((await sharedDigest(current.sessionId, current.freeze?.id)) === current.digest) return;
-  // Snapshots replace each other in the outbox; still publish at most once per second.
-  if (Date.now() - (lastSharedPublish.get(current.sessionId) ?? 0) < 1000) return;
+  // Snapshots replace each other in the outbox; publish at most once per second, less after failures.
+  if (!publishDue(current.sessionId)) return;
   try {
     const published = await publishShared(current.sessionId, current.freeze);
-    await db.meta.put({
-      key: WATCH_SELECTED_KEY,
-      value: { ...current, revision: published.snapshot.revision, digest: published.digest },
+    await patchSelection(current, {
+      revision: published.snapshot.revision,
+      digest: published.digest,
     });
   } catch (error) {
     console.warn('[watch] snapshot refresh waits for reconnect', error);
   }
 }
 
-const BARRIER_ATTEMPTS = 16;
 const BARRIER_STEP_MS = 500;
+/** Hard cap on a freeze barrier, so Finish always reaches the offline confirm promptly. */
+export const FINISH_TIMEOUT_MS = 10_000;
+/** A stored freeze older than this may have lost its native ACK; send a fresh one. */
+const FREEZE_REUSE_MS = 60_000;
 /** Switches running in this JS context; their freeze is not stale. */
 let switching = 0;
+/** Freeze barriers running in this JS context; they suppress snapshot republishing. */
+let barriers = 0;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const UNCONFIRMED =
   'The watch has not confirmed that all saved sets reached the phone. Open Ironpath on the watch and retry.';
@@ -523,21 +572,51 @@ const UNCONFIRMED =
 async function freezeAndDrain(
   sessionId: string,
   reason: 'finish' | 'switch',
+  timeoutMs = FINISH_TIMEOUT_MS,
+): Promise<NonNullable<WatchSelection['freeze']> | null> {
+  const deadline = Date.now() + timeoutMs;
+  barriers++;
+  try {
+    return await drainThroughFreeze(
+      sessionId,
+      reason,
+      deadline,
+      Math.ceil(timeoutMs / BARRIER_STEP_MS),
+    );
+  } finally {
+    barriers--;
+  }
+}
+
+async function drainThroughFreeze(
+  sessionId: string,
+  reason: 'finish' | 'switch',
+  deadline: number,
+  attempts: number,
 ): Promise<NonNullable<WatchSelection['freeze']> | null> {
   await reconcileWatchInbox();
   const request = await serialized(async () => {
     const selected = await watchSelection();
     if (!selected || !isSharedSelection(selected, sessionId)) return null;
     if (selected.epoch !== (await watchEpochValue())) return null;
-    if (selected.freeze?.reason === reason) return selected.freeze;
+    const stored = selected.freeze;
+    if (stored?.reason === reason) {
+      const age = Date.now() - (stored.since ?? 0);
+      // A retry right after a timeout keeps its freeze; a leftover one may have lost its ACK.
+      if (age <= FREEZE_REUSE_MS) return stored;
+      void recordJsDiagnostic('js.freeze.renewed', {
+        sessionId,
+        data: { reason, ageS: Math.round(age / 1000) },
+      });
+    }
     const id = crypto.randomUUID();
     const controlId = await sendControlV2(selected.epoch, sessionId, 'freeze', id, reason);
     const freeze = { id, reason, controlId, phase: 'freezing' as const, since: Date.now() };
-    await db.meta.put({ key: WATCH_SELECTED_KEY, value: { ...selected, freeze } });
+    await putSelection({ ...selected, freeze });
     return freeze;
   });
   if (!request) return null;
-  for (let i = 0; i < BARRIER_ATTEMPTS; i++) {
+  for (let i = 0; i < attempts && Date.now() < deadline; i++) {
     await reconcileWatchInbox();
     const ack = (await WatchLink.inspectWorkout()).controlConfirmation;
     if (ack?.id === request.controlId && ack.body.state === 'rejected')
@@ -558,30 +637,74 @@ async function freezeAndDrain(
         await serialized(async () => {
           const current = await watchSelection();
           if (current?.freeze?.id !== request.id) throw new Error('Watch sync changed. Retry.');
-          await db.meta.put({ key: WATCH_SELECTED_KEY, value: { ...current, freeze: frozen } });
+          await putSelection({ ...current, freeze: frozen });
         });
         return frozen;
       }
     }
     await sleep(BARRIER_STEP_MS);
   }
-  throw new WatchUnavailableError(UNCONFIRMED);
+  throw new WatchTimeoutError(UNCONFIRMED);
+}
+
+/** Rejects with WatchTimeoutError after `ms`; the abandoned work settles on its own. */
+function withDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
+  work.catch(() => {});
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new WatchTimeoutError(UNCONFIRMED)), ms);
+  });
+  return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
 }
 
 /**
- * A freeze left by a closed or crashed screen keeps the watch frozen. On opening a
- * workout, release a finish freeze for it (unless finishing or explicitly offline)
- * and any switch freeze older than the barrier with no switch running.
+ * A freeze left by a closed or crashed screen keeps the watch frozen. On startup and
+ * on opening a workout: drop a freeze kept by a closed selection, close a workout that
+ * was completed before its closure was queued, release a finish freeze for the opened
+ * workout (unless finishing, or an offline finish younger than the barrier) and any
+ * switch freeze older than the barrier with no switch running.
  */
 export async function releaseStaleFreeze(openSessionId: string, finishing = false): Promise<void> {
   const selected = await watchSelection();
-  if (!selected || !isSharedSelection(selected) || !selected.freeze) return;
+  if (!selected) return;
+  if (selected.owner === 'closed') {
+    if (!selected.freeze && !selected.offline) return;
+    await serialized(() => patchSelection(selected, {}));
+    void recordJsDiagnostic('js.freeze.stale', {
+      sessionId: selected.sessionId,
+      data: { cleared: 'closed', freezeId: selected.freeze?.id ?? null },
+    });
+    return;
+  }
+  if (!isSharedSelection(selected) || !selected.freeze) return;
   const { freeze } = selected;
+  const age = Date.now() - (freeze.since ?? 0);
+  if (!finishing && (await db.sessions.get(selected.sessionId))?.status === 'completed') {
+    // Completed, but the app died before completeFinish queued the closure.
+    void recordJsDiagnostic('js.freeze.stale', {
+      sessionId: selected.sessionId,
+      data: { cleared: 'completed', reason: freeze.reason, ageS: Math.round(age / 1000) },
+    });
+    await completeFinish(selected.sessionId);
+    return;
+  }
   const stale =
     freeze.reason === 'finish'
-      ? selected.sessionId === openSessionId && !selected.offline && !finishing
-      : switching === 0 && Date.now() - (freeze.since ?? 0) > BARRIER_ATTEMPTS * BARRIER_STEP_MS;
-  if (stale) await cancelFinish(selected.sessionId, freeze.id);
+      ? selected.sessionId === openSessionId &&
+        !finishing &&
+        (!selected.offline || age > FINISH_TIMEOUT_MS)
+      : switching === 0 && age > FINISH_TIMEOUT_MS;
+  if (!stale) return;
+  void recordJsDiagnostic('js.freeze.stale', {
+    sessionId: selected.sessionId,
+    data: {
+      cleared: 'released',
+      reason: freeze.reason,
+      offline: !!selected.offline,
+      ageS: Math.round(age / 1000),
+    },
+  });
+  await cancelFinish(selected.sessionId, freeze.id);
 }
 
 async function watchEpochValue(): Promise<unknown> {
@@ -594,12 +717,26 @@ async function watchEpochValue(): Promise<unknown> {
  */
 export async function beginFinish(
   sessionId: string,
+  timeoutMs = FINISH_TIMEOUT_MS,
 ): Promise<{ freezeId: string; checkpointImported: true }> {
-  if (!watchLinkSupported() || !isSharedSelection(await watchSelection(), sessionId)) {
+  if (!watchLinkSupported()) {
     await prepareWatchFinish(sessionId);
     return { freezeId: '', checkpointImported: true };
   }
-  const freeze = await freezeAndDrain(sessionId, 'finish');
+  // Any native call can stall on the shared plugin thread; the confirm must still appear.
+  // The barrier stops itself at `timeoutMs`; the race only ends a stalled call.
+  return withDeadline(finishBarrier(sessionId, timeoutMs), timeoutMs + BARRIER_STEP_MS);
+}
+
+async function finishBarrier(
+  sessionId: string,
+  timeoutMs: number,
+): Promise<{ freezeId: string; checkpointImported: true }> {
+  if (!isSharedSelection(await watchSelection(), sessionId)) {
+    await prepareWatchFinish(sessionId);
+    return { freezeId: '', checkpointImported: true };
+  }
+  const freeze = await freezeAndDrain(sessionId, 'finish', timeoutMs);
   if (!freeze) {
     await prepareWatchFinish(sessionId);
     return { freezeId: '', checkpointImported: true };
@@ -628,10 +765,7 @@ export async function cancelFinish(sessionId: string, freezeId: string): Promise
       selected.freeze.id,
       selected.freeze.reason,
     );
-    await db.meta.put({
-      key: WATCH_SELECTED_KEY,
-      value: { ...selected, freeze: null, offline: false },
-    });
+    await putSelection({ ...selected, freeze: null, offline: false });
   });
   await WatchLink.flushWorkout().catch(() => {});
 }
@@ -642,12 +776,15 @@ export async function completeFinish(sessionId: string): Promise<void> {
   if (!watchLinkSupported()) return;
   await serialized(async () => {
     const selected = await watchSelection();
-    if (!selected || !isSharedSelection(selected, sessionId)) return;
+    if (!selected || selected.sessionId !== sessionId) return;
+    // A reconcile may have closed it first; older builds kept the freeze there.
+    if (selected.owner === 'closed') {
+      if (selected.freeze || selected.offline) await patchSelection(selected, {});
+      return;
+    }
+    if (!isSharedSelection(selected, sessionId)) return;
     await sendControlV2(selected.epoch, sessionId, 'closed', null, 'completed');
-    await db.meta.put({
-      key: WATCH_SELECTED_KEY,
-      value: { ...selected, owner: 'closed', freeze: null },
-    });
+    await putSelection({ ...selected, owner: 'closed' });
   });
   await WatchLink.flushWorkout().catch(() => {});
 }
@@ -679,6 +816,112 @@ async function switchSelection(sessionId: string): Promise<string> {
     await closeCoordinatedRest(selected.sessionId, 'switch');
   }
   return serialized(() => selectShared(sessionId));
+}
+
+/* ------------------------------------------------------------------ */
+/* Auto-send (plan/galaxy-watch-auto-send.md)                          */
+/* ------------------------------------------------------------------ */
+
+export type AutoSendTrigger = 'open' | 'reconnect' | 'resume';
+export type AutoSendSkip =
+  | 'unsupported'
+  | 'disabled'
+  | 'notInProgress'
+  | 'noWatch'
+  | 'unreachable'
+  | 'notShared'
+  | 'alreadyOnWatch'
+  | 'otherWorkout'
+  | 'closedOnWatch'
+  | 'busy';
+export type AutoSendResult =
+  | { state: 'sent'; snapshotId: string }
+  | { state: 'skipped'; reason: AutoSendSkip }
+  | { state: 'failed'; error: string };
+
+let autoSending: { sessionId: string; result: Promise<AutoSendResult> } | null = null;
+/** Last outcome per session, for the Galaxy Watch card. */
+const autoSendResults = new Map<string, AutoSendResult>();
+const autoSendListeners = new Set<() => void>();
+
+export function autoSendStatus(sessionId: string): AutoSendResult | undefined {
+  return autoSendResults.get(sessionId);
+}
+export function subscribeAutoSend(listener: () => void): () => void {
+  autoSendListeners.add(listener);
+  return () => autoSendListeners.delete(listener);
+}
+
+/** Why auto-send must not run now, or null to send. Never switches away from another unfinished workout. */
+async function autoSendSkip(sessionId: string): Promise<AutoSendSkip | null> {
+  if ((await db.settings.get(SETTINGS_ID))?.autoSendToWatch === false) return 'disabled';
+  if ((await db.sessions.get(sessionId))?.status !== 'inProgress') return 'notInProgress';
+  const compat = await watchCompat();
+  if (!compat?.peer || compat.reason === 'noWatch' || compat.reason === 'multipleWatches')
+    return 'noWatch';
+  if (!compat.peer.reachable) return 'unreachable';
+  if (!compat.sharedMode) return 'notShared';
+  const selected = await watchSelection();
+  if (!selected || selected.epoch !== (await watchEpochValue())) return null;
+  if (selected.sessionId === sessionId) {
+    if (selected.owner === 'closed') return 'closedOnWatch';
+    // Shared already, or a v1 handoff that reconcile upgrades to shared on its own.
+    if (isSharedSelection(selected) || !selected.owner || selected.owner === 'watch')
+      return 'alreadyOnWatch';
+    return null;
+  }
+  if (selected.owner === 'closed') return null;
+  const other = await db.sessions.get(selected.sessionId);
+  return other?.status === 'inProgress' ? 'otherWorkout' : null;
+}
+
+async function runAutoSend(sessionId: string): Promise<AutoSendResult> {
+  try {
+    const skip = await autoSendSkip(sessionId);
+    if (skip) return { state: 'skipped', reason: skip };
+    return { state: 'sent', snapshotId: await sendWorkoutToWatch(sessionId) };
+  } catch (error) {
+    return { state: 'failed', error: String(error).slice(0, 160) };
+  }
+}
+
+/**
+ * Sends an in-progress workout to the one connected v2 watch without a tap, reusing
+ * the manual send. Never prompts or throws; a no-op when the watch already shows it,
+ * and it never replaces a different unfinished workout on the watch (the button
+ * stays for that). Records `js.autoSend`.
+ */
+export function autoSendToWatch(
+  sessionId: string,
+  trigger: AutoSendTrigger = 'open',
+): Promise<AutoSendResult> {
+  if (!watchLinkSupported())
+    return Promise.resolve({ state: 'skipped', reason: 'unsupported' } as const);
+  if (autoSending) {
+    if (autoSending.sessionId === sessionId) return autoSending.result;
+    return Promise.resolve({ state: 'skipped', reason: 'busy' } as const);
+  }
+  const started = Date.now();
+  const result = runAutoSend(sessionId).then((outcome) => {
+    autoSendResults.set(sessionId, outcome);
+    autoSendListeners.forEach((listener) => listener());
+    void recordJsDiagnostic('js.autoSend', {
+      sessionId,
+      data: {
+        trigger,
+        result: outcome.state,
+        ...(outcome.state === 'skipped' ? { reason: outcome.reason } : {}),
+        ...(outcome.state === 'failed' ? { error: outcome.error } : {}),
+        ms: Date.now() - started,
+      },
+    });
+    return outcome;
+  });
+  autoSending = { sessionId, result };
+  void result.finally(() => {
+    if (autoSending?.result === result) autoSending = null;
+  });
+  return result;
 }
 
 export interface PhoneWatchStatus {

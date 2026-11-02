@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { WatchLink, watchLinkSupported } from '@/utils/watchLink';
 import type { WatchCompat } from '@/utils/watchLink';
+import { updateSettings } from '@/db/repository';
+import { useAppData } from '@/state/AppDataProvider';
 
 const REASONS: Record<WatchCompat['reason'], string> = {
   ok: 'Logging from both screens is available.',
@@ -23,6 +25,7 @@ export function compatSummary(compat: WatchCompat): string {
 
 /** Connection test and compatibility; no workout data or control ownership changes. */
 export function WatchConnection() {
+  const { settings } = useAppData();
   const [status, setStatus] = useState(
     'Install Ironpath on your paired watch to test the connection.',
   );
@@ -80,6 +83,25 @@ export function WatchConnection() {
         {busy ? 'Testing…' : 'Test watch connection'}
       </button>
       {compat && <p className="muted tiny">{compatSummary(compat)}</p>}
+      {settings && (
+        <>
+          <div className="switch">
+            <label htmlFor="watch-auto-send">Send workouts to my watch automatically</label>
+            <input
+              id="watch-auto-send"
+              type="checkbox"
+              checked={settings.autoSendToWatch ?? true}
+              onChange={(event) =>
+                void updateSettings({ autoSendToWatch: event.target.checked }).catch(() => {})
+              }
+            />
+          </div>
+          <p className="muted tiny">
+            A workout you start or resume appears on the watch without a tap. If the watch shows
+            another unfinished workout, it stays there until you switch it.
+          </p>
+        </>
+      )}
     </section>
   );
 }

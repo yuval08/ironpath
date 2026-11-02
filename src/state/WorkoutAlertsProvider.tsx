@@ -15,7 +15,7 @@ import {
 import { closeRestNotifications, showRestNotification } from '@/utils/restNotifications';
 import { RestCoordinator, restCoordinatorSupported } from '@/watch/restCoordinator';
 import type { RestView } from '@/watch/restCoordinator';
-import { recordJsDiagnostic } from '@/watch/diagnostics';
+import { recordDebugDiagnostic, recordJsDiagnostic } from '@/watch/diagnostics';
 import { db } from '@/db/db';
 import { useAppData } from './AppDataProvider';
 import { useToast } from './ToastProvider';
@@ -69,8 +69,31 @@ export function WorkoutAlertsProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!coordinated) return undefined;
     let disposed = false;
+    let traced = '';
     const accept = (value: RestView) => {
-      if (!disposed) setView(value);
+      if (disposed) return;
+      setView(value);
+      // Debug logging: each distinct rest view JS receives (effects re-emit unchanged ones).
+      const timer = value.timer;
+      const key = timer
+        ? `${timer.timerId}|${timer.revision}|${timer.state}|${timer.alert.destination}|${timer.alert.phoneBackup}`
+        : 'none';
+      if (key === traced) return;
+      traced = key;
+      void recordDebugDiagnostic('js.debug.rest', {
+        sessionId: timer?.sessionId ?? undefined,
+        timerId: timer?.timerId,
+        data: timer
+          ? {
+              revision: timer.revision,
+              state: timer.state,
+              remainingMs: timer.remainingMs,
+              origin: timer.origin,
+              destination: timer.alert.destination,
+              backup: timer.alert.phoneBackup,
+            }
+          : { state: 'none' },
+      });
     };
     const handles = [
       RestCoordinator.addListener('restChanged', accept),

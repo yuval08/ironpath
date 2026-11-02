@@ -35,3 +35,29 @@ it('persists opt-ins and includes them in a backup round trip', async () => {
   await restoreBackup(backup);
   expect(await getSettings()).toMatchObject({ keepScreenOn: true, notifyOnRestEnd: true });
 });
+
+it('defaults watch auto-send and debug logging on for older settings and backups', async () => {
+  const { autoSendToWatch: _auto, debugLogging: _debug, ...old } = makeSettings();
+  expect(migrateRecord({ ...old, schemaVersion: 6 })).toMatchObject({
+    schemaVersion: SCHEMA_VERSION,
+    autoSendToWatch: true,
+    debugLogging: true,
+  });
+  expect(userSettingsSchema.parse(old)).toMatchObject({
+    autoSendToWatch: true,
+    debugLogging: true,
+  });
+  await db.settings.put({ ...old, schemaVersion: 6 } as ReturnType<typeof makeSettings>);
+  await ensureSeeded();
+  expect(await getSettings()).toMatchObject({ autoSendToWatch: true, debugLogging: true });
+});
+
+it('keeps watch auto-send and debug logging choices through a backup round trip', async () => {
+  await ensureSeeded();
+  await updateSettings({ autoSendToWatch: false, debugLogging: false });
+  const backup = await buildBackup();
+  expect(backup.settings[0]).toMatchObject({ autoSendToWatch: false, debugLogging: false });
+  await updateSettings({ autoSendToWatch: true, debugLogging: true });
+  await restoreBackup(JSON.parse(JSON.stringify(backup)));
+  expect(await getSettings()).toMatchObject({ autoSendToWatch: false, debugLogging: false });
+});

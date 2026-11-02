@@ -17,6 +17,8 @@ import org.json.JSONObject;
 public final class RestCoordinator {
     private static final Object LOCK = new Object();
     static final long REANCHOR_DRIFT_MS = 1500;
+    /** How long a new device's lowest held rest op waits for a lower sequence before it becomes the base. */
+    static final long NEW_DEVICE_GRACE_MS = 2000;
     private RestCoordinator() { }
 
     // ---------------- public (Context) API ----------------
@@ -39,23 +41,34 @@ public final class RestCoordinator {
     }
     /** Boot / process start: re-anchor the phone timer after a reboot, then re-arm its effects. */
     public static JSONObject recover(Context c) { return phone(c, true, RestCoordinator::recover); }
-    /** Listener entry: restOp/restArmed on the phone, restState on the watch. Sends the ACK itself. */
-    public static void receive(Context c, String peer, WorkProtocol restPacket) {
+    /**
+     * Listener entry: restOp/restArmed on the phone, restState on the watch. Sends the ACK first (so the
+     * peer settles its row before any report this packet triggers), then applies RestEffects only when the
+     * stored rest state changed: a re-delivered packet costs one ACK and nothing else. Returns whether the
+     * stored state changed.
+     */
+    public static boolean receive(Context c, String peer, WorkProtocol restPacket) {
         WorkProtocol ack;
-        boolean watch = WorkClient.isWatch(c);
+        boolean watch = WorkClient.isWatch(c), changed;
         synchronized (LOCK) {
             try (WorkStore store = new WorkStore(c)) {
+                String before = fingerprint(store);
                 ack = watch ? receiveWatch(store, peer, restPacket) : receivePhone(store, peer, restPacket);
+                changed = !before.equals(fingerprint(store));
             } catch (Exception error) {
                 Log.w("IronpathRest", "Rest packet rejected", error);
-                return;
+                return false;
             }
-            applyEffects(c);
         }
-        try {
-            if (ack != null) WorkClient.send(c, peer, ack);
-            WorkClient.flush(c);
-        } catch (Exception error) { Log.d("IronpathRest", "Rest reply awaits reconnect"); }
+        try { if (ack != null) WorkClient.send(c, peer, ack); }
+        catch (Exception error) { Log.d("IronpathRest", "Rest reply awaits reconnect"); }
+        if (changed) applyEffects(c);
+        try { WorkClient.flush(c); } catch (Exception error) { Log.d("IronpathRest", "Rest state awaits reconnect"); }
+        return changed;
+    }
+    /** What RestEffects depend on: the stored timer and (watch) the unconfirmed rest ops behind its armed report. */
+    private static String fingerprint(WorkStore store) throws Exception {
+        return store.state("rest") + "|" + WorkStore.countAll(store.getReadableDatabase(), "out", "restOp");
     }
 
     interface PhoneWork { JSONObject run(WorkStore store) throws Exception; }
@@ -289,14 +302,28 @@ public final class RestCoordinator {
     static WorkProtocol receivePhone(WorkStore store, String peer, WorkProtocol packet) throws Exception {
         Clock now = store.now();
         return store.write(db -> {
-            if (!peer.equals(store.value(db, "phonePeer"))) throw new IllegalArgumentException("Unknown watch");
+            if (!peer.equals(store.value(db, "phonePeer"))) return store.rejectStalePeer(db, packet);
             JSONObject body = packet.body;
-            if (packet.type.equals("restArmed")) { restArmed(store, db, body); return packet.acknowledgement("received", "ok", ""); }
+            if (packet.type.equals("restArmed")) {
+                // The watch re-sends one report until its ACK lands (and old watches re-report on every re-arm):
+                // an identical report was already applied, so it only needs the ACK again.
+                if (body.toString().equals(store.value(db, "restArmedLast"))) {
+                    store.noteRepeat(db, "sync.duplicate", packet);
+                    return packet.acknowledgement("received", "ok", "");
+                }
+                store.set(db, "restArmedLast", body.toString());
+                restArmed(store, db, body, now);
+                return packet.acknowledgement("received", "ok", "");
+            }
             if (!packet.type.equals("restOp")) throw new IllegalArgumentException("Unexpected rest packet for the phone");
             String old = existing(db, packet.id);
-            if (old != null) return old.equals(WorkStore.stored(packet)) ? packet.acknowledgement("received", "ok", "")
-                : packet.acknowledgement("rejected", "idReused", "Rest op ID reused with different content.");
             String device = body.getString("deviceId");
+            if (old != null) {
+                if (!old.equals(WorkStore.stored(packet))) return packet.acknowledgement("rejected", "idReused", "Rest op ID reused with different content.");
+                store.noteRepeat(db, "sync.duplicate", packet);
+                if (!watermarks(store, db).has(device)) drain(store, db, device, now); // a retry may settle a new device's base
+                return awaitsBase(store, db, device, packet.id) ? null : packet.acknowledgement("received", "ok", "");
+            }
             JSONObject marks = watermarks(store, db);
             if (body.getLong("restSequence") <= marks.optLong(device, 0)) {
                 outcome(store, db, body, "rejected");
@@ -309,28 +336,54 @@ public final class RestCoordinator {
                 .put("ageMs", clock.getLong("ageMs")).put("uncertain", clock.getBoolean("uncertain")));
             drain(store, db, device, now);
             db.execSQL("DELETE FROM packets WHERE rowid IN (SELECT rowid FROM packets WHERE direction='in' AND type='restOp' AND state='done' ORDER BY rowid DESC LIMIT -1 OFFSET 50)");
-            return packet.acknowledgement("received", "ok", "");
+            // A new device's first ops stay unacknowledged until its base settles, so the watch retries them
+            // (its retry is what lets drain() start from the lowest sequence after the grace period).
+            return awaitsBase(store, db, device, packet.id) ? null : packet.acknowledgement("received", "ok", "");
         });
+    }
+    /** Held op of a device that has no watermark yet. */
+    private static boolean awaitsBase(WorkStore store, SQLiteDatabase db, String device, String id) throws Exception {
+        if (watermarks(store, db).has(device)) return false;
+        try (Cursor c = db.rawQuery("SELECT state FROM packets WHERE direction='in' AND type='restOp' AND id=?", new String[]{id})) {
+            return c.moveToFirst() && c.getString(0).equals("held");
+        }
     }
     private static String existing(SQLiteDatabase db, String id) {
         try (Cursor c = db.rawQuery("SELECT data FROM packets WHERE direction='in' AND type='restOp' AND id=?", new String[]{id})) {
             return c.moveToFirst() ? c.getString(0) : null;
         }
     }
-    /** Processes held ops for one device while the next sequence is present. */
+    /**
+     * Processes held ops for one device while the next sequence is present. A device with no watermark yet
+     * (this phone's data was cleared or it never saw that watch) starts at its lowest held sequence once that
+     * op has waited {@link #NEW_DEVICE_GRACE_MS} for a lower one: the watch's counter is not per phone, so
+     * requiring 1 would hold its ops forever.
+     */
     private static void drain(WorkStore store, SQLiteDatabase db, String device, Clock now) throws Exception {
         boolean processed = false;
         while (true) {
             JSONObject marks = watermarks(store, db);
-            long next = marks.optLong(device, 0) + 1;
-            String id = null, data = null, meta = null;
+            boolean known = marks.has(device);
+            long next = marks.optLong(device, 0) + 1, lowest = Long.MAX_VALUE;
+            String id = null, data = null, meta = null, lowId = null, lowData = null, lowMeta = null;
+            boolean lowReady = false;
             try (Cursor c = db.rawQuery("SELECT id, data, meta FROM packets WHERE direction='in' AND type='restOp' AND state='held'", null)) {
                 while (c.moveToNext()) {
                     JSONObject body = new JSONObject(c.getString(1)).getJSONObject("body");
-                    if (body.getString("deviceId").equals(device) && body.getLong("restSequence") == next) {
-                        id = c.getString(0); data = c.getString(1); meta = c.getString(2);
+                    if (!body.getString("deviceId").equals(device)) continue;
+                    long sequence = body.getLong("restSequence");
+                    if (sequence == next) { id = c.getString(0); data = c.getString(1); meta = c.getString(2); }
+                    if (sequence < lowest) {
+                        lowest = sequence; lowId = c.getString(0); lowData = c.getString(1); lowMeta = c.getString(2);
+                        JSONObject held = new JSONObject(lowMeta);
+                        lowReady = held.getInt("recvBoot") != now.boot || now.elapsed - held.getLong("recvElapsed") >= NEW_DEVICE_GRACE_MS;
                     }
                 }
+            }
+            if (id == null && !known && lowId != null && lowReady) {
+                id = lowId; data = lowData; meta = lowMeta; next = lowest;
+                Diagnostics.record(store.context(), "rest.watermark", new JSONObject().put("data", new JSONObject()
+                    .put("role", "phone").put("reason", "newDevice").put("base", lowest - 1)));
             }
             if (id == null) break;
             apply(store, db, new JSONObject(data).getJSONObject("body"), new JSONObject(meta), now);
@@ -379,14 +432,21 @@ public final class RestCoordinator {
         store.set(db, "restOutcomes", next.put(new JSONObject().put("opId", op.getString("opId")).put("outcome", outcome)).toString());
         recordOp(store, op.getString("op"), "watch", outcome, op.isNull("deltaMs") ? null : op.getLong("deltaMs"), timer(store, db), op.getString("opId"));
     }
-    private static void restArmed(WorkStore store, SQLiteDatabase db, JSONObject body) throws Exception {
+    private static void restArmed(WorkStore store, SQLiteDatabase db, JSONObject body, Clock now) throws Exception {
         JSONObject timer = timer(store, db);
         boolean current = RestRules.running(timer) && timer.getString("id").equals(body.getString("timerId"))
             && timer.optLong("revision", -1) == body.getLong("revision");
         Diagnostics.record(store.context(), "rest.armed", new JSONObject().put("timerId", body.getString("timerId")).put("revision", body.getLong("revision"))
             .put("data", new JSONObject().put("armed", body.getBoolean("armed")).put("reason", body.getString("reason"))
-                .put("exact", body.getBoolean("exact")).put("current", current)));
-        if (!current) return; // an older revision's confirmation never suppresses a newer backup
+                .put("exact", body.getBoolean("exact")).put("current", current)
+                .put("phoneRevision", timer == null ? JSONObject.NULL : timer.opt("revision"))));
+        if (!current) {
+            // An older revision's confirmation never suppresses a newer backup. The watch is behind (its
+            // restState was lost or replaced): send the current state again so it converges. Once per
+            // distinct report, since identical reports are filtered before this.
+            queueRestState(store, db, now);
+            return;
+        }
         if (!body.getBoolean("armed")) {
             Diagnostics.record(store.context(), "rest.fallback", new JSONObject().put("timerId", body.getString("timerId"))
                 .put("revision", body.getLong("revision")).put("data", new JSONObject()
@@ -441,17 +501,45 @@ public final class RestCoordinator {
         if (!packet.type.equals("restState")) throw new IllegalArgumentException("Unexpected rest packet for the watch");
         Clock now = store.now();
         return store.write(db -> {
-            if (!peer.equals(store.value(db, "watchPeer"))) throw new IllegalArgumentException("Unknown phone");
+            if (!peer.equals(store.value(db, "watchPeer"))) return store.rejectStalePeer(db, packet);
             JSONObject snapshot = store.saved(db), body = packet.body;
             if (snapshot == null || snapshot.optInt("protocolVersion") != 2) return packet.acknowledgement("rejected", "stale", "Not in shared mode.");
+            String epoch = body.getString("epoch");
+            JSONArray retired = new JSONArray(or(store.value(db, "restRetiredEpochs"), "[]"));
+            if (contains(retired, epoch)) return packet.acknowledgement("rejected", "stale", "Rest state from an earlier phone database.");
             String device = store.device(db);
-            long mark = Math.max(Long.parseLong(or(store.value(db, "restWatermark"), "0")), body.getJSONObject("watermarks").optLong(device, 0));
-            store.set(db, "restWatermark", Long.toString(mark));
+            long phoneMark = body.getJSONObject("watermarks").optLong(device, 0);
+            long oldMark = Long.parseLong(or(store.value(db, "restWatermark"), "0"));
+            long last = Long.parseLong(or(store.value(db, "restLastRevision"), "-1"));
+            // The phone's rest revision and watermarks restart when its data is cleared (which also mints a new
+            // epoch): high-water marks only hold within one epoch, so a new one starts them from the phone's values.
+            boolean newEpoch = !epoch.equals(store.value(db, "restRevisionEpoch"));
+            if (newEpoch) {
+                if (store.value(db, "restRevisionEpoch") != null || last >= 0 || oldMark > 0)
+                    Diagnostics.record(store.context(), "rest.watermark", new JSONObject().put("revision", body.getLong("revision"))
+                        .put("data", new JSONObject().put("role", "watch").put("reason", "epoch").put("oldRevision", last)
+                            .put("oldWatermark", oldMark).put("watermark", phoneMark)));
+                String previous = store.value(db, "restRevisionEpoch");
+                if (previous != null) {
+                    JSONArray keep = new JSONArray();
+                    for (int i = Math.max(0, retired.length() - 3); i < retired.length(); i++) keep.put(retired.get(i));
+                    store.set(db, "restRetiredEpochs", keep.put(previous).toString());
+                }
+                store.set(db, "restRevisionEpoch", epoch);
+                last = -1;
+                oldMark = 0;
+            }
+            long mark = Math.max(oldMark, phoneMark);
+            if (mark != oldMark || newEpoch) store.set(db, "restWatermark", Long.toString(mark));
             JSONArray consumed = new JSONArray();
             JSONArray outbox = store.packets("out", "restOp");
             for (int i = 0; i < outbox.length(); i++) {
-                JSONObject op = outbox.getJSONObject(i).getJSONObject("packet").getJSONObject("body");
-                if (op.getLong("restSequence") <= mark) { store.remove(db, "out", "restOp", op.getString("opId")); consumed.put(op.getString("opId")); }
+                JSONObject row = outbox.getJSONObject(i), op = row.getJSONObject("packet").getJSONObject("body");
+                // Rejected ops, and (once both sides are on this epoch) ops of another epoch, can never be applied
+                // by the phone: drop them too. A late restState of an older epoch never drops newer ops.
+                boolean dead = row.getString("state").equals("rejected")
+                    || (epoch.equals(snapshot.getString("epoch")) && !op.getString("epoch").equals(epoch));
+                if (op.getLong("restSequence") <= mark || dead) { store.remove(db, "out", "restOp", op.getString("opId")); consumed.put(op.getString("opId")); }
             }
             JSONArray outcomes = body.getJSONArray("outcomes");
             for (int i = 0; i < outcomes.length(); i++) {
@@ -460,12 +548,17 @@ public final class RestCoordinator {
                     Diagnostics.record(store.context(), "rest.op", new JSONObject().put("opId", outcome.getString("opId"))
                         .put("revision", body.getLong("revision")).put("data", new JSONObject().put("origin", "watch").put("outcome", outcome.getString("outcome"))));
             }
-            long last = Long.parseLong(or(store.value(db, "restLastRevision"), "-1"));
-            if (body.getLong("revision") > last) {
+            boolean newer = body.getLong("revision") > last;
+            if (newer) {
                 store.set(db, "restLastRevision", Long.toString(body.getLong("revision")));
                 JSONObject authoritative = anchor(body, now);
                 JSONObject merged = merge(store.rest(), project(store, authoritative, now));
                 if (merged == null) store.delete(db, "rest"); else store.set(db, "rest", merged.toString());
+            }
+            if (!newer && consumed.length() == 0) {
+                // A re-delivered (or older) state changes nothing: ACK only, no new status packet.
+                store.noteRepeat(db, "sync.duplicate", packet);
+                return packet.acknowledgement("received", "ok", "");
             }
             store.queueStatusNow(db);
             return packet.acknowledgement("received", "ok", "");
@@ -494,7 +587,8 @@ public final class RestCoordinator {
         JSONArray outbox = store.packets("out", "restOp");
         SQLiteDatabase db = store.getReadableDatabase();
         java.util.List<JSONObject> ops = new java.util.ArrayList<>();
-        for (int i = 0; i < outbox.length(); i++) ops.add(outbox.getJSONObject(i).getJSONObject("packet").getJSONObject("body"));
+        for (int i = 0; i < outbox.length(); i++)
+            if (!outbox.getJSONObject(i).getString("state").equals("rejected")) ops.add(outbox.getJSONObject(i).getJSONObject("packet").getJSONObject("body"));
         ops.sort((a, b) -> Long.compare(a.optLong("restSequence"), b.optLong("restSequence")));
         for (JSONObject op : ops) {
             String metaText = store.meta(db, "out", "restOp", op.getString("opId"));

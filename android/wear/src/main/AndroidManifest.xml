@@ -17,6 +17,10 @@
         <receiver android:name=".RestAlarmReceiver" android:exported="false">
             <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED" /></intent-filter>
         </receiver>
+        <!-- Keeps the Ongoing Activity in step with stored state while the app is closed. -->
+        <receiver android:name=".WorkChangedReceiver" android:exported="false">
+            <intent-filter><action android:name="com.ironpath.app.WORK_CHANGED" /></intent-filter>
+        </receiver>
         <activity android:name=".MainActivity" android:taskAffinity="com.ironpath.app" android:launchMode="singleTop" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

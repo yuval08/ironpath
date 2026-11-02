@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Pencil, PlayCircle } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAppData } from '@/state/AppDataProvider';
@@ -6,9 +6,9 @@ import { EXERCISES, exerciseName, getExercise } from '@/data/exercises';
 import { programFor, WEEKDAY_LABELS } from '@/data/programs';
 import {
   applyResumeChoice,
-  createSession,
   plannedRepsLabel,
   projectedDate,
+  startOrResumeSession,
   updatePlan,
 } from '@/db/repository';
 import { Sheet } from '@/components/Sheet';
@@ -27,6 +27,8 @@ export default function PlanScreen() {
   const [openWeek, setOpenWeek] = useState<number>(plan?.currentWeek ?? 1);
   const [openDay, setOpenDay] = useState<string | null>(null);
   const [editing, setEditing] = useState<{ day: WorkoutDay; p: ExercisePrescription } | null>(null);
+  const [starting, setStarting] = useState(false);
+  const startingRef = useRef(false);
 
   if (!plan || !settings) return null;
 
@@ -49,9 +51,18 @@ export default function PlanScreen() {
     );
   };
 
+  /** Resumes this day's unfinished session instead of starting a second one. */
   const startDay = async (day: WorkoutDay) => {
-    const session = await createSession(plan, day, settings.weightOverrides);
-    navigate(`/workout/${session.id}`);
+    if (startingRef.current) return;
+    startingRef.current = true;
+    setStarting(true);
+    try {
+      const { session } = await startOrResumeSession(plan, day, settings.weightOverrides, 'plan');
+      navigate(`/workout/${session.id}`);
+    } finally {
+      startingRef.current = false;
+      setStarting(false);
+    }
   };
 
   const savePrescription = async (day: WorkoutDay, next: ExercisePrescription) => {
@@ -175,6 +186,9 @@ export default function PlanScreen() {
                   const session = sessions.find(
                     (s) => s.dayId === day.id && s.planId === plan.id && s.status === 'completed',
                   );
+                  const inProgress = sessions.some(
+                    (s) => s.dayId === day.id && s.planId === plan.id && s.status === 'inProgress',
+                  );
                   return (
                     <div key={day.id} style={{ marginTop: 10 }}>
                       <button
@@ -248,9 +262,11 @@ export default function PlanScreen() {
                           <button
                             className="btn primary block small"
                             style={{ marginTop: 10 }}
+                            disabled={starting}
                             onClick={() => void startDay(day)}
                           >
-                            <PlayCircle size={16} /> Start this workout
+                            <PlayCircle size={16} />{' '}
+                            {inProgress ? 'Resume this workout' : 'Start this workout'}
                           </button>
                         </div>
                       )}

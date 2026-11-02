@@ -32,12 +32,15 @@ Every signature in the design is kept exactly. This file lists only what the des
 ### Rest
 - **Full rest queue.** `logSet` never fails because of the rest-op queue. When 50 rest ops are pending, the
   rest still runs locally and `sync.queueFull` is recorded. `editRest` and `skipRest` throw `queueFull` instead.
-- **After `RestRuntime.arm()`.** Call `reportArmed(timerId, localRev, armed, reason, exact)`, then
-  `WorkClient.flush`.
+- **After `RestRuntime.arm()`.** Call `reportArmed(timerId, localRev, armed, reason, exact)`; when it returns
+  true, call `WorkClient.flush`.
   - `reason` should be one of the wire values: ok | notificationsOff | channelOff | exactDenied | serviceFailed.
   - The store substitutes `pendingOps` while local rest ops are unconfirmed.
   - It sends nothing until the phone has assigned the timer a revision. The next `restState` triggers
     `RestEffects.apply` again, so `arm()` then reports again.
+  - The store de-duplicates on the wire body (timer, authoritative revision, armed, reason, exact), not on
+    `localRev`: a re-arm queues nothing, but a revision the phone just assigned without moving the deadline
+    (so `localRev` is unchanged) is always reported. Do not add a caller-side dedupe keyed on `localRev`.
 - **`RestEffects.apply(context, view)` on the watch.** `view` is `inspect().rest`, which may be null.
   - It is called after any `restState`.
   - It is also called after work packets that changed the stored rest (a session switch or a `closed` control).
@@ -149,14 +152,49 @@ Every signature in the design is kept exactly. This file lists only what the des
     on the phone inbox;
   - `restState`: `{startElapsed, endsElapsed, boot, running}`.
 
+- **Outbox resend backoff.** `WorkClient.flush` sends only rows that are due (`WorkStore.dueOutgoing`): a new row
+  at once, an unacknowledged one again after 2 s, 4 s … capped at 60 s. A capability change, a peer hello or a
+  freeze (`retryReceivedCommands`) makes every row due 1 s after its last send. Calling `flush` often is cheap.
+- **Re-deliveries are ACK-only.** An identical snapshot (same id), restState (no newer revision, nothing
+  consumed), restArmed (same body) or restOp (same id) is acknowledged again without re-applying it, without a
+  new status packet, and without a WORK_CHANGED broadcast. Repeats are logged as `sync.duplicate` on the 1st,
+  10th, 100th … copy only.
+- **Unknown peers.** `status`, `restOp` and `restArmed` from a watch that is not `phonePeer`, and `restState` from
+  a phone that is not `watchPeer`, get `ack{state:'rejected', code:'stale'}` (`sync.stalePeer`). A v2 `mutation`
+  from an unknown watch is still left unacknowledged so the logged set is retried, never dropped.
+- **Rest high-water marks.** The watch scopes `restLastRevision`/`restWatermark` to the restState `epoch`
+  (`restRevisionEpoch`); a new epoch restarts them from the phone's values and drops rest ops of other epochs.
+  The phone takes a watch it has no watermark for at its lowest held sequence after a 2 s grace (held ops stay
+  unacknowledged until then). Both are recorded as `rest.watermark`.
+- **Diagnostics chain.** One `diagRequest` is in flight at a time (10 s expiry); a chunk that does not advance
+  `diagWatchCursor` is ignored and not logged.
+
+## Debug logging (phone 1.0.8 / watch 0.6.0)
+- **Flag.** `Diagnostics.setDebug(ctx, enabled[, source])` / `isDebug(ctx)`, stored in the diagnostics
+  database's `meta` table (key `debug`, default on). A change records `diag.config {debug, source}`.
+  `summary()` also returns `debug`.
+- **Retention.** Debug on: 5000 events per device and 30 days; off: 500 and 14 days. Pruning runs on
+  each insert, so switching off trims on the next event. `recent()` returns up to 10 000 (both devices).
+- **Verbose events.** `Diagnostics.debug(ctx, type, data)` records only while the flag is on:
+  `debug.packet` (every packet sent with `WorkClient.send` or received, except diagRequest/diagChunk:
+  `{dir, type, v, id, bytes, peer}` with 8-character ids, `of`/`state` for ACKs), `debug.flush`
+  (outbox rows sent), `debug.alarm` (set / cancel / fire), `debug.service` (listener and rest service
+  create / destroy), `debug.ambient`, `debug.app` (resume / pause / process start / Ongoing changes).
+- **`diagConfig {debug: boolean}`** (v2, work path). Phone → watch only, sent with `WorkClient.send`
+  (never stored, never acknowledged) by the plugin's `setDebugLogging({enabled})` and on every watch
+  hello. The watch applies it with source `phone`. Watch 0.5.x rejects it as an unknown type in
+  `decode`; the listener logs and drops undecodable packets (`LinkListenerService.decodeOrNull`) without
+  an ACK or a store write, so nothing else changes. Phones before 1.0.8 never send it, and a watch with
+  no config keeps the default (on). No hello feature is added: phone 1.0.7 rejects unknown features.
+
 ## Additional public API
 | Class | Additions |
 | --- | --- |
 | `Clock` | `boot(Context)` |
 | `RestCoordinator` | `recover(Context)` (boot / process start) |
-| `WorkClient` | `isWatch`, `send(ctx, peer, packet)`, `helloIfStale`, `requestDiagnostics`, `compat` |
+| `WorkClient` | `isWatch`, `send(ctx, peer, packet)`, `helloIfStale`, `requestDiagnostics`, `compat`, `sendDiagConfig` |
 | `WorkStore` | `hello(...)`, `peerHello`, `watchStatus`, `phoneShared`, `state` / `putState`, `outgoing(Clock)` |
-| `Diagnostics` | `TYPES`, `device`, `lastSeq`, `chunk`, `importEvents`, a `record` overload |
+| `Diagnostics` | `TYPES`, `device`, `lastSeq`, `chunk`, `importEvents`, a `record` overload, `setDebug`, `isDebug`, `debug`, `shortId` |
 | `NextUp` | `label(step)` |
 | `RestRules` | `Result` |
 | `RestEffects` | `NONE` |

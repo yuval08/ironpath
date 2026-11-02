@@ -19,10 +19,18 @@ const EMPTY: DiagnosticsView = {
   },
 };
 
-/** Newest first, bounded natively to 500 per device and 14 days. */
+/** Native retention per device: debug logging on / off (wear-link Diagnostics). */
+export const DIAGNOSTICS_RETENTION = {
+  debug: { events: 5000, days: 30 },
+  essential: { events: 500, days: 14 },
+} as const;
+/** Both devices at debug retention. */
+const MAX_EVENTS = 2 * DIAGNOSTICS_RETENTION.debug.events;
+
+/** Newest first, bounded natively to 500 per device and 14 days (5000 and 30 with debug logging). */
 export async function loadDiagnostics(limit = 500): Promise<DiagnosticsView> {
   if (!watchLinkSupported()) return EMPTY;
-  return WatchLink.diagnostics({ limit: Math.min(1000, Math.max(1, limit)) });
+  return WatchLink.diagnostics({ limit: Math.min(MAX_EVENTS, Math.max(1, limit)) });
 }
 
 /** Never throws: diagnostics must not break the workflow they describe. */
@@ -38,6 +46,78 @@ export async function recordJsDiagnostic(
   }
 }
 
+/** Mirrors Settings → Debug logging; on until the settings row is read (its default). */
+let debugLogging = true;
+/** The value last handed to native in this JS context. */
+let nativeDebug: boolean | undefined;
+
+export function debugLoggingEnabled(): boolean {
+  return debugLogging;
+}
+
+/**
+ * Applies Settings → Debug logging on startup and on every change: gates
+ * {@link recordDebugDiagnostic} and switches native verbose logging and retention on
+ * the phone and, through it, the watch. Never throws.
+ */
+export async function applyDebugLogging(enabled: boolean): Promise<void> {
+  debugLogging = enabled;
+  if (!watchLinkSupported() || nativeDebug === enabled) return;
+  nativeDebug = enabled;
+  try {
+    await WatchLink.setDebugLogging({ enabled });
+  } catch {
+    // Older native builds have no switch; retry on the next change or launch.
+    nativeDebug = undefined;
+  }
+}
+
+/** A verbose trace, recorded only while debug logging is on. Keep `data` small. */
+export function recordDebugDiagnostic(
+  type: `js.debug.${string}`,
+  fields: { sessionId?: string; timerId?: string; data?: object } = {},
+): Promise<void> {
+  if (!debugLogging) return Promise.resolve();
+  return recordJsDiagnostic(type, fields);
+}
+
+export interface WatchFetchResult {
+  requested: boolean;
+  reason: string;
+  /** Watch events added to the phone's store while waiting. */
+  added: number;
+}
+
+/**
+ * Asks the watch for its newest events and waits (up to `timeoutMs`) until they stop
+ * arriving, so an export carries both devices. Never throws.
+ */
+export async function fetchWatchEvents(timeoutMs = 8000, stepMs = 500): Promise<WatchFetchResult> {
+  if (!watchLinkSupported()) return { requested: false, reason: 'unsupported', added: 0 };
+  try {
+    const before = (await WatchLink.diagnostics({ limit: 1 })).summary.watch;
+    const answer = await WatchLink.requestWatchDiagnostics();
+    if (!answer?.requested)
+      return { requested: false, reason: answer?.reason || 'unavailable', added: 0 };
+    const deadline = Date.now() + timeoutMs;
+    let last = before;
+    let stable = 0;
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, stepMs));
+      const next = (await WatchLink.diagnostics({ limit: 1 })).summary.watch;
+      const arrived = next.lastRetrievedAt !== before.lastRetrievedAt;
+      stable =
+        next.count === last.count && next.lastRetrievedAt === last.lastRetrievedAt ? stable + 1 : 0;
+      last = next;
+      // The chain moves 150 events per round trip; two quiet polls after an answer means it ended.
+      if (arrived && stable >= 2) break;
+    }
+    return { requested: true, reason: '', added: Math.max(0, last.count - before.count) };
+  } catch {
+    return { requested: false, reason: 'failed', added: 0 };
+  }
+}
+
 export interface DiagnosticsExport {
   format: 'ironpath-diagnostics';
   version: 1;
@@ -49,11 +129,17 @@ export interface DiagnosticsExport {
     lastRetrievedAt: number | null;
   } | null;
   compat: WatchCompat | null;
+  debugLogging: boolean;
+  /** Result of asking the watch for its newest events just before exporting. */
+  watchFetch: WatchFetchResult | null;
   events: DiagnosticEvent[];
 }
 
-export async function buildDiagnosticsExport(now = new Date()): Promise<DiagnosticsExport> {
-  const [view, compat] = await Promise.all([loadDiagnostics(1000), watchCompat()]);
+export async function buildDiagnosticsExport(
+  now = new Date(),
+  watchFetch: WatchFetchResult | null = null,
+): Promise<DiagnosticsExport> {
+  const [view, compat] = await Promise.all([loadDiagnostics(MAX_EVENTS), watchCompat()]);
   let versionCode: number | null = null;
   try {
     const { App } = await import('@capacitor/app');
@@ -74,13 +160,21 @@ export async function buildDiagnosticsExport(now = new Date()): Promise<Diagnost
         }
       : null,
     compat,
+    debugLogging: view.summary.debug ?? debugLogging,
+    watchFetch,
     events: view.events,
   };
 }
 
-/** Hands the export to the existing share flow; nothing is uploaded. */
-export async function exportDiagnostics(now = new Date()): Promise<string> {
-  const body = await buildDiagnosticsExport(now);
+/**
+ * Pulls the watch's newest events first, then hands phone + watch events to the
+ * existing share flow; nothing is uploaded.
+ */
+export async function exportDiagnostics(
+  now = new Date(),
+  fetchWatch: () => Promise<WatchFetchResult> = () => fetchWatchEvents(),
+): Promise<string> {
+  const body = await buildDiagnosticsExport(now, await fetchWatch());
   const name = `ironpath-diagnostics-${format(now, 'yyyy-MM-dd')}.json`;
   await triggerDownload(
     new Blob([JSON.stringify(body, null, 2)], { type: 'application/json' }),

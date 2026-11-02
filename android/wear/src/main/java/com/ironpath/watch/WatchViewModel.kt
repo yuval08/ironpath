@@ -62,6 +62,12 @@ class WatchViewModel(app: Application) : AndroidViewModel(app) {
 
     fun useDemo(state: WatchUiState) { demo = state.snapshot; _state.value = state }
 
+    /**
+     * Set by MainActivity's ambient callbacks. In ambient the poll slows down and stops flushing: the
+     * screen redraws once a minute, rest delivery is covered by the alarm, and every wake-up costs radio.
+     */
+    @Volatile var ambient = false
+
     /** Inspect loop; the caller runs it inside `repeatOnLifecycle(STARTED)`. */
     suspend fun poll() {
         var first = true
@@ -81,7 +87,8 @@ class WatchViewModel(app: Application) : AndroidViewModel(app) {
                     // Announce this version on launch, so the phone's background listener can answer
                     // even when the phone app is closed.
                     if (first) WorkClient.helloIfStale(context)
-                    flushQuietly()
+                    // Retries are paced by the outbox backoff; actions and inbound packets flush on their own.
+                    if (first || !ambient) flushQuietly()
                 }
                 first = false
             } catch (error: Exception) {
@@ -94,9 +101,10 @@ class WatchViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Poll at 1 s, but wake right at the rest deadline so the foreground delivery is on time. */
+    /** Poll at 1 s (5 s in ambient), but wake right at the rest deadline so the foreground delivery is on time. */
     private suspend fun nextPollDelay(): Long {
-        val rest = _state.value.snapshot.runningRest ?: return 1000
+        val idle = if (ambient) AMBIENT_POLL_MS else 1000L
+        val rest = _state.value.snapshot.runningRest ?: return idle
         val left = rest.remainingAt(SystemClock.elapsedRealtime())
         if (left == 0L && demo == null) {
             withContext(Dispatchers.IO) {
@@ -104,9 +112,9 @@ class WatchViewModel(app: Application) : AndroidViewModel(app) {
                 catch (error: Exception) { android.util.Log.e("IronpathTimer", "Foreground delivery failed", error) }
             }
             refresh()
-            return 1000
+            return idle
         }
-        return left.coerceIn(50, 1000)
+        return left.coerceIn(50, idle)
     }
 
     private fun applySnapshot(snapshot: WatchSnapshot) = _state.update { old ->
@@ -315,5 +323,8 @@ class WatchViewModel(app: Application) : AndroidViewModel(app) {
         try { WorkClient.flush(context) } catch (error: Exception) { android.util.Log.i("IronpathWatch", "Flush deferred", error) }
     }
 
-    companion object { const val UNDO_MS = 6000L }
+    companion object {
+        const val UNDO_MS = 6000L
+        const val AMBIENT_POLL_MS = 5000L
+    }
 }

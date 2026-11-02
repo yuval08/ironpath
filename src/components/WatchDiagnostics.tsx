@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { WatchLink, watchLinkSupported } from '@/utils/watchLink';
-import { exportDiagnostics, loadDiagnostics } from '@/watch/diagnostics';
+import { DIAGNOSTICS_RETENTION, exportDiagnostics, loadDiagnostics } from '@/watch/diagnostics';
+import { updateSettings } from '@/db/repository';
+import { useAppData } from '@/state/AppDataProvider';
 import type { DiagnosticsView } from '@/watch/diagnostics';
 
 const time = (at: number | null) => (at ? new Date(at).toLocaleString() : 'never');
 
 /** Delivery diagnostics kept on both devices; exported only when the user asks. */
 export function WatchDiagnostics() {
+  const { settings } = useAppData();
   const [view, setView] = useState<DiagnosticsView | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -48,6 +51,7 @@ export function WatchDiagnostics() {
   };
   const exportAll = async () => {
     setBusy(true);
+    setMessage('Collecting watch events…');
     try {
       setMessage(`Exported ${await exportDiagnostics()}.`);
     } catch {
@@ -58,12 +62,36 @@ export function WatchDiagnostics() {
   };
 
   const summary = view?.summary;
+  const debug = settings?.debugLogging ?? summary?.debug ?? true;
+  const retention = debug ? DIAGNOSTICS_RETENTION.debug : DIAGNOSTICS_RETENTION.essential;
   return (
     <section className="card">
       <h3>Watch sync diagnostics</h3>
       <p className="muted tiny">
-        The last 500 events per device for up to 14 days, kept on this phone. Nothing is uploaded.
+        The last {retention.events} events per device for up to {retention.days} days, kept on this
+        phone. Nothing is uploaded.
       </p>
+      {settings && (
+        <>
+          <div className="switch">
+            <label htmlFor="debug-logging">Debug logging (phone + watch)</label>
+            <input
+              id="debug-logging"
+              type="checkbox"
+              checked={settings.debugLogging ?? true}
+              onChange={(event) =>
+                void updateSettings({ debugLogging: event.target.checked }).catch(() =>
+                  setMessage('Could not update debug logging. Please try again.'),
+                )
+              }
+            />
+          </div>
+          <p className="muted tiny">
+            Records detailed sync, rest and app events on both devices and keeps a longer history.
+            Turn it on when something goes wrong, then export diagnostics.
+          </p>
+        </>
+      )}
       {summary && (
         <ul className="tiny">
           <li>

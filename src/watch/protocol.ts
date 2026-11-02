@@ -105,7 +105,8 @@ export interface WorkPacket {
     | 'ack'
     | 'status'
     | 'diagRequest'
-    | 'diagChunk';
+    | 'diagChunk'
+    | 'diagConfig';
   body: unknown;
 }
 
@@ -383,6 +384,18 @@ export const DIAGNOSTIC_TYPES = [
   'rest.feedback',
   'diag.request',
   'diag.import',
+  'sync.outbox',
+  'sync.duplicate',
+  'sync.stalePeer',
+  'rest.watermark',
+  // Debug logging switch and the verbose native events it enables.
+  'diag.config',
+  'debug.packet',
+  'debug.flush',
+  'debug.alarm',
+  'debug.service',
+  'debug.ambient',
+  'debug.app',
 ] as const;
 
 export const diagnosticEventSchema = z
@@ -406,6 +419,8 @@ export type DiagnosticEvent = z.infer<typeof diagnosticEventSchema>;
 export const diagRequestSchema = z
   .object({ afterSeq: count, max: z.number().int().min(1).max(150) })
   .strict();
+/** Phone → watch debug logging switch; native only, not durable, never acknowledged. */
+export const diagConfigSchema = z.object({ debug: z.boolean() }).strict();
 export const diagChunkSchema = z
   .object({ events: z.array(diagnosticEventSchema).max(150), lastSeq: count, more: z.boolean() })
   .strict();

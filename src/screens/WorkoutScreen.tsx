@@ -15,25 +15,27 @@ import { Sheet } from '@/components/Sheet';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   allowOfflinePhoneControl,
+  autoSendToWatch,
   beginFinish,
   cancelFinish,
   completeFinish,
+  FINISH_TIMEOUT_MS,
   legacyWatchOwns,
   reconcileWatchInbox,
   releaseStaleFreeze,
   watchSelection,
   WatchReviewRequiredError,
+  WatchTimeoutError,
   WatchUnavailableError,
 } from '@/watch/transport';
 import { watchRecoveryActions } from '@/watch/recovery';
-import { recordJsDiagnostic } from '@/watch/diagnostics';
+import { recordDebugDiagnostic, recordJsDiagnostic } from '@/watch/diagnostics';
 import { useSessionEditor } from '@/state/useSessionEditor';
 import { WatchWorkoutHandoff } from '@/components/WatchWorkoutHandoff';
 import { prescriptionGroups } from '@/utils/workoutExecution';
 import { nextUp } from '@/utils/nextUp';
 import {
   completeSession,
-  createSession,
   currentDay,
   findInProgressSession,
   getSession,
@@ -42,6 +44,8 @@ import {
   recordPR,
   saveSessionElapsed,
   saveSuggestions,
+  SessionChangedError,
+  startOrResumeSession,
 } from '@/db/repository';
 import { detectProgressions } from '@/utils/progression';
 import { programFor } from '@/data/programs';
@@ -53,7 +57,13 @@ import {
   recentPerformances,
 } from '@/utils/doubleProgression';
 import type { BandLabels } from '@/utils/doubleProgression';
-import { formatDuration, performedExerciseId, sessionProgress, setReps } from '@/utils/stats';
+import {
+  formatDuration,
+  performedExerciseId,
+  resumedElapsed,
+  sessionProgress,
+  setReps,
+} from '@/utils/stats';
 import { db } from '@/db/db';
 import type {
   ExercisePrescription,
@@ -79,6 +89,10 @@ export default function WorkoutScreen() {
   const [painDraft, setPainDraft] = useState<PainEntry>(EMPTY_PAIN);
   const [finishing, setFinishing] = useState(false);
   const finishingRef = useRef(false);
+  /** What Finish is waiting on, shown on the button while it saves. */
+  const [finishStatus, setFinishStatus] = useState<string | null>(null);
+  const [starting, setStarting] = useState(false);
+  const startingRef = useRef(false);
 
   const stopwatch = useStopwatch(0, false);
   const { rest } = useWorkoutAlerts();
@@ -118,8 +132,10 @@ export default function WorkoutScreen() {
       setLoaded(found ?? null);
       setSessionPlan(owner);
       if (found) {
-        stopwatch.reset(found.elapsedSeconds);
-        if (found.warmUpCompletedAt && found.status === 'inProgress') stopwatch.start();
+        // Counts the time the app was killed for; a paused workout reopens paused.
+        stopwatch.reset(resumedElapsed(found));
+        if (found.warmUpCompletedAt && found.status === 'inProgress' && !found.timerPaused)
+          stopwatch.start();
         const firstOpen = found.results.find((r) => !r.completed && !r.skippedReason);
         setExpanded(firstOpen?.prescriptionId ?? found.results[0]?.prescriptionId ?? null);
       }
@@ -137,11 +153,26 @@ export default function WorkoutScreen() {
     if (loadedId) void releaseStaleFreeze(loadedId, finishingRef.current).catch(() => {});
   }, [loadedId]);
 
+  // Auto-send: the workout appears on a connected watch without a tap (no-op when it is
+  // already there, never replaces another unfinished workout). Resuming the app retries.
+  useEffect(() => {
+    if (!loadedId) return undefined;
+    void autoSendToWatch(loadedId, 'open');
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && !finishingRef.current)
+        void autoSendToWatch(loadedId, 'resume');
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [loadedId]);
+
   /* ---------------------------------------------------- persist timer */
   // The live elapsed value is read through a ref so the writer below is not keyed
   // on it — an effect that re-runs every tick can never let its own timeout fire.
   const elapsedRef = useRef(stopwatch.elapsed);
   elapsedRef.current = stopwatch.elapsed;
+  const runningRef = useRef(stopwatch.running);
+  runningRef.current = stopwatch.running;
 
   const sessionId_ = session?.id;
   const sessionStatus = session?.status;
@@ -150,8 +181,9 @@ export default function WorkoutScreen() {
   useEffect(() => {
     if (!sessionId_ || sessionStatus !== 'inProgress') return undefined;
 
+    // Also runs on pause/resume (this effect is keyed on it), saving the new state.
     const flush = () => {
-      void saveSessionElapsed(sessionId_, elapsedRef.current).catch(() => {});
+      void saveSessionElapsed(sessionId_, elapsedRef.current, runningRef.current).catch(() => {});
     };
     const interval = window.setInterval(flush, 5000);
     // Backgrounding on iOS can discard the tab outright — persist on the way out.
@@ -262,11 +294,23 @@ export default function WorkoutScreen() {
   }, []);
 
   const startFresh = async () => {
-    if (!plan || !settings) return;
+    if (!plan || !settings || startingRef.current) return;
     const target = currentDay(plan);
     if (!target) return;
-    const created = await createSession(plan, target, settings.weightOverrides);
-    navigate(`/workout/${created.id}`, { replace: true });
+    startingRef.current = true;
+    setStarting(true);
+    try {
+      const { session: started } = await startOrResumeSession(
+        plan,
+        target,
+        settings.weightOverrides,
+        'workout',
+      );
+      navigate(`/workout/${started.id}`, { replace: true });
+    } finally {
+      startingRef.current = false;
+      setStarting(false);
+    }
   };
 
   const finish = async () => {
@@ -276,11 +320,19 @@ export default function WorkoutScreen() {
     if (!current || finishingRef.current) return;
     finishingRef.current = true;
     setFinishing(true);
+    setFinishStatus('Saving…');
     // Each step lands in the diagnostics log, so a Finish that hangs shows where.
+    const finishStarted = Date.now();
     const step = (name: string, data: object = {}) =>
       void recordJsDiagnostic('js.finish', {
         sessionId: current.id,
         data: { step: name, ...data },
+      });
+    // Debug logging only: the steps after the workout is saved, with their timing.
+    const trace = (name: string, data: object = {}) =>
+      void recordDebugDiagnostic('js.debug.finish', {
+        sessionId: current.id,
+        data: { step: name, ms: Date.now() - finishStarted, ...data },
       });
     step('start');
     let finished: WorkoutSession;
@@ -292,12 +344,14 @@ export default function WorkoutScreen() {
         );
       step('edits saved');
       // Shared mode freezes both screens and imports through the watch checkpoint;
-      // a legacy handoff takes control with the v1 pause.
+      // a legacy handoff takes control with the v1 pause. Capped at FINISH_TIMEOUT_MS.
+      setFinishStatus('Waiting for watch…');
       try {
         await beginFinish(current.id);
         step('watch confirmed');
       } catch (error) {
-        step('watch not confirmed', { error: String(error) });
+        if (error instanceof WatchTimeoutError) step('timeout', { ms: FINISH_TIMEOUT_MS });
+        step('watch not confirmed', { error: String(error).slice(0, 200) });
         if (
           !(error instanceof WatchUnavailableError) ||
           !window.confirm(
@@ -306,33 +360,54 @@ export default function WorkoutScreen() {
         )
           throw error;
         step('finish without watch');
-        // The queued freeze and closure stay in the outbox for the watch.
-        await allowOfflinePhoneControl(current.id);
+        // The queued freeze and closure stay in the outbox for the watch. The flag only
+        // guards the freeze, so a watch queue still stuck on the bridge must not block saving.
+        await Promise.race([
+          allowOfflinePhoneControl(current.id).catch(() => {}),
+          new Promise((resolve) => setTimeout(resolve, 2000)),
+        ]);
         if ((await watchRecoveryActions(current.id)).length)
           throw new WatchReviewRequiredError('Review the saved watch actions before finishing.');
       }
-      const latest = await getSession(current.id);
-      if (!latest || latest.status !== 'inProgress')
-        throw new Error('This workout was removed or already completed.');
-      finished = {
-        ...latest,
-        status: 'completed',
-        completedAt: new Date().toISOString(),
-        painAfter: painDraft,
-        elapsedSeconds: elapsedRef.current,
+      setFinishStatus('Saving workout…');
+      const latestSession = async () => {
+        const latest = await getSession(current.id);
+        if (!latest || latest.status !== 'inProgress')
+          throw new Error('This workout was removed or already completed.');
+        return {
+          ...latest,
+          status: 'completed' as const,
+          completedAt: new Date().toISOString(),
+          painAfter: painDraft,
+          elapsedSeconds: elapsedRef.current,
+        };
       };
+      const draft = await latestSession();
       checkingWatch = false;
-      finished = await completeSession(finished);
+      try {
+        finished = await completeSession(draft);
+      } catch (error) {
+        // A watch set imported between the read and the save: finish from the new values.
+        if (!(error instanceof SessionChangedError)) throw error;
+        step('retry changed');
+        finished = await completeSession(await latestSession());
+      }
       step('saved');
-      await completeFinish(current.id).catch(() => {});
+      // The workout is saved; closing the watch side must not hold the screen.
+      void completeFinish(current.id)
+        .then(() => trace('watch closed'))
+        .catch((error: unknown) => step('close failed', { error: String(error).slice(0, 200) }))
+        .then(() => reconcileWatchInbox())
+        .then(() => trace('reconciled'))
+        .catch(() => {});
       rest.stop();
-      void reconcileWatchInbox().catch(() => {});
     } catch (error) {
       step('failed', { error: String(error) });
       // Cancelled or failed finishing restores normal shared editing.
       void cancelFinish(current.id, '').catch(() => {});
       finishingRef.current = false;
       setFinishing(false);
+      setFinishStatus(null);
       toast(
         checkingWatch && error instanceof Error
           ? error.message
@@ -360,7 +435,9 @@ export default function WorkoutScreen() {
           ? `Workout saved · ${fresh.length} progression suggestion${fresh.length > 1 ? 's' : ''}`
           : 'Workout saved',
       );
-    } catch {
+      trace('records saved', { suggestions: fresh.length });
+    } catch (error) {
+      trace('records failed', { error: String(error).slice(0, 160) });
       toast('Workout saved. Records or suggestions could not be updated.');
     }
     setPainAfterOpen(false);
@@ -374,7 +451,7 @@ export default function WorkoutScreen() {
       <div className="card">
         <h3>No workout in progress</h3>
         <p className="muted tiny">Start the next session in your plan.</p>
-        <button className="btn primary block" onClick={() => void startFresh()}>
+        <button className="btn primary block" disabled={starting} onClick={() => void startFresh()}>
           <Play size={17} /> Start {currentDay(plan!)?.title ?? 'workout'}
         </button>
       </div>
@@ -685,8 +762,14 @@ export default function WorkoutScreen() {
       >
         <PainForm value={painDraft} onChange={setPainDraft} />
         <button className="btn primary block" disabled={finishing} onClick={() => void finish()}>
-          {finishing ? 'Saving…' : 'Save & complete workout'}
+          {finishing ? (finishStatus ?? 'Saving…') : 'Save & complete workout'}
         </button>
+        {finishStatus === 'Waiting for watch…' && (
+          <p className="muted tiny" role="status" style={{ marginTop: 8 }}>
+            Confirming your watch sets. If the watch does not answer within{' '}
+            {Math.round(FINISH_TIMEOUT_MS / 1000)} s you can complete without it.
+          </p>
+        )}
       </Sheet>
     </div>
   );

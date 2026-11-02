@@ -27,6 +27,8 @@ export interface WatchCompat {
 export interface DiagnosticsSummary {
   phone: { count: number; oldestAt: number | null };
   watch: { count: number; oldestAt: number | null; lastRetrievedAt: number | null };
+  /** Native debug logging flag; absent before phone 1.0.8. */
+  debug?: boolean;
 }
 
 export const WatchLink = registerPlugin<{
@@ -47,6 +49,8 @@ export const WatchLink = registerPlugin<{
     timerId?: string;
     data?: object;
   }): Promise<void>;
+  /** Phone 1.0.8+: debug logging on the phone, forwarded to the watch (diagConfig). */
+  setDebugLogging(options: { enabled: boolean }): Promise<void>;
   requestWatchDiagnostics(): Promise<{
     requested: boolean;
     reason: '' | 'noWatch' | 'legacyWatch';

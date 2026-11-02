@@ -1,13 +1,13 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { format } from 'date-fns';
 import { PauseCircle, Play, RotateCcw, Timer, TrendingUp, Trophy } from 'lucide-react';
 import { useAppData } from '@/state/AppDataProvider';
 import {
   activePause,
-  createSession,
   currentDay,
   findInProgressSession,
+  startOrResumeSession,
   projectedDate,
   totalSessionsFor,
 } from '@/db/repository';
@@ -43,6 +43,8 @@ export default function Dashboard() {
   const { plan, sessions, settings, suggestions } = useAppData();
   const navigate = useNavigate();
   const [unfinished, setUnfinished] = useState<WorkoutSession | undefined>();
+  const [starting, setStarting] = useState(false);
+  const startingRef = useRef(false);
 
   useEffect(() => {
     void findInProgressSession().then(setUnfinished);
@@ -74,14 +76,20 @@ export default function Dashboard() {
   const isHypertrophy = plan.programId === 'hypertrophy-14wk';
 
   const startToday = async () => {
-    if (!day) return;
-    const existing = await findInProgressSession();
-    if (existing) {
-      navigate(`/workout/${existing.id}`);
-      return;
+    // A double tap must not start the day twice.
+    if (!day || startingRef.current) return;
+    startingRef.current = true;
+    setStarting(true);
+    try {
+      const existing = await findInProgressSession();
+      const session =
+        existing ??
+        (await startOrResumeSession(plan, day, settings.weightOverrides, 'dashboard')).session;
+      navigate(`/workout/${session.id}`);
+    } finally {
+      startingRef.current = false;
+      setStarting(false);
     }
-    const session = await createSession(plan, day, settings.weightOverrides);
-    navigate(`/workout/${session.id}`);
   };
 
   return (
@@ -157,7 +165,11 @@ export default function Dashboard() {
             </span>
           </div>
         ) : (
-          <button className="btn primary block" onClick={() => void startToday()} disabled={!day}>
+          <button
+            className="btn primary block"
+            onClick={() => void startToday()}
+            disabled={!day || starting}
+          >
             <Play size={18} /> Start today&apos;s workout
           </button>
         )}

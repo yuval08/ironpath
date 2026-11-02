@@ -131,7 +131,11 @@ public class RestCoordinatorTest {
         assertEquals("ok", RestCoordinator.receivePhone(phone, "watch", wrongEpoch).body.getString("code"));
         JSONObject state = V2.outgoing(phone, "restState", phone.fixedClock).body;
         assertEquals("rejected", state.getJSONArray("outcomes").getJSONObject(0).getString("outcome"));
-        assertThrows(Exception.class, () -> RestCoordinator.receivePhone(phone, "stranger", op(2, "skip", V2.uuid(), null, null, V2.EPOCH)));
+        // An unknown peer gets a terminal 'stale' rejection (so it stops resending), not an exception.
+        WorkProtocol stale = RestCoordinator.receivePhone(phone, "stranger", op(2, "skip", V2.uuid(), null, null, V2.EPOCH));
+        assertEquals("rejected", stale.body.getString("state"));
+        assertEquals("stale", stale.body.getString("code"));
+        assertEquals(1, new JSONObject(phone.state("restWatermarks")).getLong(device));
     }
 
     @Test public void restArmedSuppressesOnlyItsRevisionAndANewRevisionReschedules() throws Exception {
@@ -252,6 +256,132 @@ public class RestCoordinatorTest {
             assertEquals(RestCoordinator.view(context).getJSONObject("timer").getLong("revision"), (long) applied.get(applied.size() - 1));
         } finally { RestCoordinator.effectsOverride = null; }
     }
+    private int events(String type) {
+        org.json.JSONArray all = Diagnostics.recent(context, null, 1000);
+        int n = 0;
+        for (int i = 0; i < all.length(); i++) if (all.optJSONObject(i).optString("type").equals(type)) n++;
+        return n;
+    }
+
+    @Test public void aWatchStartedRestIsReportedArmedOnceThePhoneAssignsItsRevision() throws Exception {
+        log();
+        JSONObject local = watch.rest();
+        long localRev = local.getLong("localRev");
+        // No authoritative revision yet: nothing to confirm, and nothing recorded as sent.
+        assertFalse(watch.reportArmed(local.getString("id"), localRev, true, "ok", true));
+        assertNull(V2.outgoing(watch, "restArmed", watch.fixedClock));
+        sendOp(102_000, 500_000);
+        sendState(501_000, 104_000);
+        assertEquals(localRev, watch.rest().getLong("localRev")); // same alarm key ...
+        long revision = watch.rest().getLong("revision");
+        // ... but the re-arm after the phone's restState reports the new revision.
+        assertTrue(watch.reportArmed(local.getString("id"), localRev, true, "ok", true));
+        WorkProtocol report = V2.outgoing(watch, "restArmed", watch.fixedClock);
+        assertEquals(revision, report.body.getLong("revision"));
+        assertTrue(report.body.getBoolean("armed"));
+        assertFalse("an identical re-arm queues nothing new", watch.reportArmed(local.getString("id"), localRev, true, "ok", true));
+        assertEquals(report.id, V2.outgoing(watch, "restArmed", watch.fixedClock).id);
+        assertEquals("ok", RestCoordinator.receivePhone(phone, "watch", report).body.getString("code"));
+        assertEquals("suppressed", phoneTimer().getJSONObject("alert").getString("phoneBackup"));
+        assertEquals("watch", phoneTimer().getJSONObject("alert").getString("destination"));
+        // Re-deliveries are acked but not re-processed or re-logged.
+        int armedEvents = events("rest.armed");
+        for (int i = 0; i < 5; i++) assertEquals("ok", RestCoordinator.receivePhone(phone, "watch", report).body.getString("code"));
+        assertEquals(armedEvents, events("rest.armed"));
+    }
+
+    @Test public void aStaleArmedReportResendsTheCurrentRestStateOnce() throws Exception {
+        JSONObject timer = RestCoordinator.start(phone, "session1", 60_000, null, null).getJSONObject("timer");
+        phone.write(db -> { db.delete("packets", "direction='out' AND type='restState'", null); return null; }); // as if lost
+        WorkProtocol stale = armed(timer.getString("timerId"), timer.getLong("revision") - 1, true, "ok");
+        RestCoordinator.receivePhone(phone, "watch", stale);
+        WorkProtocol resent = V2.outgoing(phone, "restState", phone.fixedClock);
+        assertNotNull(resent);
+        assertEquals(timer.getLong("revision"), resent.body.getLong("revision"));
+        RestCoordinator.receivePhone(phone, "watch", stale);
+        RestCoordinator.receivePhone(phone, "watch", new WorkProtocol(2, V2.uuid(), "restArmed", stale.body)); // old watches re-mint IDs
+        assertEquals("identical reports do not mint new states", resent.id, V2.outgoing(phone, "restState", phone.fixedClock).id);
+        assertEquals("scheduled", phoneTimer().getJSONObject("alert").getString("phoneBackup"));
+    }
+
+    @Test public void restStateFromAnUnknownPhoneIsRejectedAsStale() throws Exception {
+        RestCoordinator.start(phone, "session1", 60_000, null, null);
+        WorkProtocol state = V2.outgoing(phone, "restState", phone.fixedClock);
+        WorkProtocol ack = RestCoordinator.receiveWatch(watch, "stranger", state);
+        assertEquals("rejected", ack.body.getString("state"));
+        assertEquals("stale", ack.body.getString("code"));
+        assertNull(watch.rest());
+        assertEquals(1, events("sync.stalePeer"));
+        RestCoordinator.receiveWatch(watch, "stranger", state);
+        assertEquals("repeats are counted, not logged", 1, events("sync.stalePeer"));
+    }
+
+    @Test public void aRedeliveredRestStateChangesNothingAndMintsNoStatus() throws Exception {
+        RestCoordinator.start(phone, "session1", 60_000, null, null);
+        WorkProtocol state = V2.outgoing(phone, "restState", phone.fixedClock);
+        RestCoordinator.receiveWatch(watch, "phone", state);
+        String rest = watch.state("rest");
+        WorkProtocol status = V2.outgoing(watch, "status", watch.fixedClock);
+        watch.fixedClock = watchAt(110_000);
+        assertEquals("ok", RestCoordinator.receiveWatch(watch, "phone", state).body.getString("code"));
+        assertEquals(rest, watch.state("rest"));
+        WorkProtocol after = V2.outgoing(watch, "status", watch.fixedClock);
+        assertEquals(status == null ? null : status.id, after == null ? null : after.id);
+    }
+
+    @Test public void aPhoneDataResetRestartsTheRestHighWaterMarks() throws Exception {
+        // The old phone install: revision 5, and the watch's first rest op consumed (watermark 1).
+        String id = RestCoordinator.start(phone, "session1", 60_000, null, null).getJSONObject("timer").getString("timerId");
+        for (int i = 0; i < 3; i++) RestCoordinator.adjust(phone, id, 5_000);
+        log();
+        sendOp(100_000, 500_000);
+        sendState(500_000, 100_000);
+        assertEquals("5", watch.state("restLastRevision"));
+        assertEquals("1", watch.state("restWatermark"));
+        watch.write(db -> { db.delete("packets", "direction='out' AND type='mutation'", null); return null; }); // its result arrived
+
+        // Phone data cleared: a fresh store (revision 0, no watermarks) and a new database epoch.
+        String epoch2 = "00000000-0000-4000-8000-000000000002";
+        context.deleteDatabase("phone2-rest.db");
+        WorkStore fresh = new WorkStore(context, "phone2-rest.db");
+        fresh.fixedClock = phoneAt(600_000);
+        fresh.receive("watch", watch.hello(true, "0.5.0", 5, false), false);
+        WorkProtocol snapshot = V2.snapshot(V2.snapshotBody("session2", 1, 1, V2.steps()).put("epoch", epoch2));
+        fresh.publish("watch", snapshot);
+        fresh.receive("watch", watch.receive("phone", snapshot, true), false);
+
+        // The watch's next rest op carries its own (global) sequence 2; the fresh phone has never seen it.
+        watch.fixedClock = watchAt(200_000);
+        log();
+        WorkProtocol op = V2.outgoing(watch, "restOp", watch.fixedClock);
+        assertEquals(2, op.body.getLong("restSequence"));
+        // A late restState from the old install never drops the new epoch's op.
+        RestCoordinator.receiveWatch(watch, "phone", V2.outgoing(phone, "restState", phone.fixedClock));
+        assertEquals(1, watch.packets("out", "restOp").length());
+        assertNull("held unacknowledged while a lower sequence may still arrive", RestCoordinator.receivePhone(fresh, "watch", op));
+        assertTrue(RestCoordinator.view(fresh, fresh.fixedClock).isNull("timer"));
+        fresh.fixedClock = phoneAt(602_500); // the watch's retry, after the grace period
+        WorkProtocol ack = RestCoordinator.receivePhone(fresh, "watch", op);
+        assertEquals("ok", ack.body.getString("code"));
+        watch.receive("phone", ack, true);
+        JSONObject timer = RestCoordinator.view(fresh, fresh.fixedClock).getJSONObject("timer");
+        assertEquals("watch", timer.getString("origin"));
+        assertEquals(2, new JSONObject(fresh.state("restWatermarks")).getLong(device));
+
+        // Its restState (revision 1 < the old 5) is accepted: a new epoch restarts the watch's marks.
+        WorkProtocol state = V2.outgoing(fresh, "restState", fresh.fixedClock);
+        assertEquals(1, state.body.getLong("revision"));
+        assertEquals("ok", RestCoordinator.receiveWatch(watch, "phone", state).body.getString("code"));
+        assertEquals(1, watch.rest().getLong("revision"));
+        assertEquals("2", watch.state("restWatermark"));
+        assertEquals(0, watch.packets("out", "restOp").length());
+        assertTrue(events("rest.watermark") >= 2); // phone base + watch epoch reset
+        // From now on the old install's states are stale.
+        assertEquals("stale", RestCoordinator.receiveWatch(watch, "phone", V2.outgoing(phone, "restState", phone.fixedClock)).body.getString("code"));
+        assertEquals(1, watch.rest().getLong("revision"));
+        fresh.close();
+    }
+
     private WorkProtocol cancelOther() throws Exception {
         WorkProtocol base = op(3, "skip", V2.uuid(), null, null, V2.EPOCH);
         JSONObject body = new JSONObject(base.body.toString()).put("op", "cancel").put("sourceOp", V2.uuid());

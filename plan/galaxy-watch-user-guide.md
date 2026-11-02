@@ -65,9 +65,15 @@ before changing devices or signing configurations.
 
 1. Start or resume the workout on the phone and complete its warm-up and any
    phone-only inputs.
-2. Tap **Send workout to watch** to choose which workout the watch shows, and wait
-   for confirmation. If several workouts are in progress, **Switch watch to this
-   workout** moves the watch to another one after its saved actions sync.
+2. The workout appears on the watch by itself (phone 1.0.8 / watch 0.6.0): the watch
+   face shows the Ironpath workout icon and an ongoing notification even with the
+   watch app closed; tap it to open the current set. The phone's Galaxy Watch card
+   says **On your watch**. If the watch was out of range, the workout goes to it when
+   it reconnects. Turn this off under **Settings → Galaxy Watch → Send workouts to my
+   watch automatically**; then tap **Send workout to watch** as before.
+   Auto-send never replaces a different unfinished workout on the watch: the card
+   says so and **Switch watch to this workout** moves the watch after its saved
+   actions sync. The button also returns if an automatic send failed.
 3. Log from whichever screen is at hand. Phone edits appear on the watch and watch
    sets appear on the phone automatically; you never hand control back and forth.
 4. Finish the workout on the phone (see [Finishing](#finishing)).
@@ -155,7 +161,7 @@ Finish on the phone as usual. Ironpath then:
 2. imports every action the watch has confirmed;
 3. asks you to resolve any open review;
 4. completes the workout once, and the watch shows **Workout saved** with a short
-   summary.
+   summary. The workout icon leaves the watch face.
 
 If you cancel or finishing fails, both screens return to normal shared logging. If
 the watch cannot be reached, the phone asks whether to **complete without** the
@@ -184,10 +190,20 @@ Each device keeps its latest 500 sync and alert events for up to 14 days. These 
 stored separately from workout data and queued actions, which are never pruned.
 The phone pulls the watch's events whenever they reconnect.
 
+**Debug logging (phone + watch)** (Settings → Watch sync diagnostics, on by default
+for now) adds verbose events on both devices — packets sent and received, outbox
+flushes, alarms set and fired, service and app lifecycle, ambient mode, app
+visibility, slow reconciles, rest changes, auto-send decisions and Finish timing —
+and keeps up to 5000 events per device for 30 days. The phone passes the switch to
+the watch when it changes and whenever the watch says hello. Turn it off for
+everyday use; turn it on again when something breaks, reproduce it, then export.
+A watch older than 0.6.0 ignores the switch.
+
 On the phone, open **Settings → Watch sync diagnostics** to see the counts and
 latest events. **Fetch from watch** requests the newest watch events now, and
-**Export diagnostics** saves `ironpath-diagnostics-YYYY-MM-DD.json` through the
-share sheet. Nothing is uploaded automatically. The watch shows its latest events
+**Export diagnostics** first fetches the watch's newest events (a few seconds while
+the watch is connected), then saves phone and watch events in
+`ironpath-diagnostics-YYYY-MM-DD.json` through the share sheet. Nothing is uploaded automatically. The watch shows its latest events
 under **Settings → Diagnostics**.
 
 ## Mixed versions

@@ -18,19 +18,26 @@ public final class WorkClient {
     public static final String PHONE_V2 = "ironpath_phone_v2";
     public static final String WATCH_V2 = "ironpath_watch_v2";
     static final long HELLO_STALE_MS = 60_000;
+    /** Hello runs on caller threads (the phone's plugin thread among them): its capability query is short. */
+    static final long HELLO_TIMEOUT_SECONDS = 3;
+    /** A diagnostics request younger than this is still in flight; another one would only duplicate chunks. */
+    static final long DIAG_IN_FLIGHT_MS = 10_000;
+    /** sync.outbox summarizes resend throttling at most once per this window. */
+    static final long OUTBOX_LOG_MS = 60_000;
     /** Diagnostic chunks must stay below the 96 KiB work packet limit, envelope included. */
     static final int DIAG_CHUNK_BYTES = 90 * 1024;
 
     public static boolean isWatch(Context context) {
         return context.getPackageManager().hasSystemFeature("android.hardware.type.watch");
     }
-    /** Reachable peers of the other role (v1 or v2 capability), by node id. */
+    /** Reachable peers of the other role (v1 or v2 capability), by node id. {@code timeoutSeconds} bounds both queries together. */
     static Map<String, Node> peers(Context context, long timeoutSeconds) throws Exception {
         boolean watch = isWatch(context);
         Map<String, Node> nodes = new LinkedHashMap<>();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
         for (String capability : watch ? new String[]{LinkProtocol.PHONE, PHONE_V2} : new String[]{LinkProtocol.WATCH, WATCH_V2})
             for (Node node : Tasks.await(Wearable.getCapabilityClient(context).getCapability(capability, CapabilityClient.FILTER_REACHABLE),
-                timeoutSeconds, TimeUnit.SECONDS).getNodes()) nodes.put(node.getId(), node);
+                Math.max(1, TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())), TimeUnit.MILLISECONDS).getNodes()) nodes.put(node.getId(), node);
         return nodes;
     }
     public static void publish(Context context, JSONObject input) throws Exception {
@@ -42,23 +49,96 @@ public final class WorkClient {
     }
     /** Sends one packet on its own path without storing it (ACKs, hello, diagnostics). */
     public static void send(Context context, String peer, WorkProtocol packet) throws Exception {
-        Wearable.getMessageClient(context).sendMessage(peer, packet.path(), packet.encode())
+        byte[] bytes = packet.encode();
+        Wearable.getMessageClient(context).sendMessage(peer, packet.path(), bytes)
             .addOnFailureListener(error -> Log.d("IronpathWork", "Reply failed; the peer retries"));
+        tracePacket(context, "out", peer, packet, bytes.length);
     }
+    /**
+     * debug.packet: one small summary per packet sent or received, while debug logging is on. Diagnostics
+     * transfers themselves are skipped, so retrieving the log never grows it.
+     */
+    static void tracePacket(Context context, String direction, String peer, WorkProtocol packet, int bytes) {
+        if (packet.type.startsWith("diag") && !packet.type.equals("diagConfig")) return;
+        if (!Diagnostics.isDebug(context)) return;
+        try {
+            JSONObject data = new JSONObject().put("dir", direction).put("type", packet.type).put("v", packet.version)
+                .put("id", Diagnostics.shortId(packet.id)).put("bytes", bytes).put("peer", Diagnostics.shortId(peer));
+            if (packet.type.equals("ack")) data.put("of", packet.body.optString("type")).put("state", packet.body.optString("state"));
+            Diagnostics.debug(context, "debug.packet", data);
+        } catch (Exception ignored) { /* diagnostics only */ }
+    }
+    /**
+     * Phone: tells the watch whether to keep debug diagnostics (Settings → Debug logging). Not durable: it is
+     * sent again on every watch hello. A watch older than 0.6.0 fails to decode it and drops it. Without
+     * {@code peerOrNull} it uses the stored watch, else the one reachable watch (a short, blocking capability
+     * query: call it off the plugin thread). Returns false when no watch is known yet.
+     */
+    public static boolean sendDiagConfig(Context context, String peerOrNull) {
+        try {
+            String peer = peerOrNull;
+            if (peer == null) try (WorkStore store = new WorkStore(context)) { peer = store.state("phonePeer"); }
+            if (peer == null) {
+                Map<String, Node> nodes = peers(context, HELLO_TIMEOUT_SECONDS);
+                peer = nodes.size() == 1 ? nodes.keySet().iterator().next() : null;
+            }
+            if (peer == null) return false;
+            send(context, peer, new WorkProtocol(2, java.util.UUID.randomUUID().toString(), "diagConfig",
+                new JSONObject().put("debug", Diagnostics.isDebug(context))));
+            return true;
+        } catch (Exception error) {
+            Log.d("IronpathWork", "Debug setting not sent; the next hello carries it", error);
+            return false;
+        }
+    }
+    /** Watch: applies a phone diagConfig. */
+    static void applyDiagConfig(Context context, WorkProtocol packet) {
+        Diagnostics.setDebug(context, packet.body.optBoolean("debug", Diagnostics.DEFAULT_DEBUG), "phone");
+    }
+    /** Sends the outbox rows that are due (new rows at once, unacknowledged ones with backoff; see WorkStore.dueOutgoing). */
     public static void flush(Context context) throws Exception {
-        JSONArray outgoing;
-        try (WorkStore store = new WorkStore(context)) { outgoing = store.outgoing(); }
+        JSONObject due;
+        try (WorkStore store = new WorkStore(context)) { due = store.dueOutgoing(); }
+        JSONArray outgoing = due.getJSONArray("rows");
+        JSONArray types = new JSONArray();
         for (int i = 0; i < outgoing.length(); i++) {
             JSONObject row = outgoing.getJSONObject(i);
             WorkProtocol packet = WorkProtocol.decode(row.getJSONObject("packet"));
             // Dispatch without blocking for every peer. Receipt/final ACKs, not send success, clear work.
             Wearable.getMessageClient(context).sendMessage(row.getString("peer"), packet.path(), packet.encode())
                 .addOnFailureListener(error -> Log.d("IronpathWork", "Queued packet awaits reconnect"));
+            if (types.length() < 8) types.put(packet.type + ":" + Diagnostics.shortId(packet.id));
+        }
+        noteFlush(context, outgoing.length(), due.getInt("retries"), due.getInt("throttled"));
+        if (outgoing.length() > 0 && Diagnostics.isDebug(context))
+            Diagnostics.debug(context, "debug.flush", new JSONObject().put("sent", outgoing.length())
+                .put("retries", due.getInt("retries")).put("throttled", due.getInt("throttled")).put("packets", types));
+    }
+    private static final Object OUTBOX_STATS = new Object();
+    private static long statsSince, statsSent, statsRetries, statsThrottled;
+    /** One sync.outbox event per minute at most, and only while rows are being held back by the backoff. */
+    private static void noteFlush(Context context, int sent, int retries, int throttled) {
+        JSONObject data = null;
+        synchronized (OUTBOX_STATS) {
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (statsSince == 0 || now < statsSince) statsSince = now;
+            statsSent += sent; statsRetries += retries; statsThrottled += throttled;
+            if (now - statsSince >= OUTBOX_LOG_MS) {
+                try {
+                    if (statsThrottled > 0) data = new JSONObject().put("sent", statsSent).put("retries", statsRetries)
+                        .put("throttled", statsThrottled).put("windowMs", now - statsSince);
+                } catch (Exception ignored) { /* diagnostics only */ }
+                statsSince = now; statsSent = 0; statsRetries = 0; statsThrottled = 0;
+            }
+        }
+        if (data != null) {
+            try { Diagnostics.record(context, "sync.outbox", new JSONObject().put("data", data)); }
+            catch (Exception ignored) { /* diagnostics only */ }
         }
     }
     /** Sends this device's hello to the reachable peer(s). */
     public static void hello(Context context) throws Exception {
-        Map<String, Node> nodes = peers(context, 10);
+        Map<String, Node> nodes = peers(context, HELLO_TIMEOUT_SECONDS);
         try (WorkStore store = new WorkStore(context)) {
             store.putState("peerReachable", Boolean.toString(!nodes.isEmpty()));
             store.putState("helloSentAt", Long.toString(System.currentTimeMillis()));
@@ -72,17 +152,38 @@ public final class WorkClient {
         }
         send(context, peer, hello);
     }
-    /** Hello again if the last one is older than a minute (phone flushWorkout, watch app launch). */
+    /**
+     * Hello again if the last one is older than a minute (phone flushWorkout, watch app launch). The attempt
+     * is recorded before the capability query, so a failing or slow query is retried once a minute too, not
+     * on every call.
+     */
     public static void helloIfStale(Context context) {
         try {
-            String sent;
-            try (WorkStore store = new WorkStore(context)) { sent = store.state("helloSentAt"); }
-            if (sent == null || System.currentTimeMillis() - Long.parseLong(sent) > HELLO_STALE_MS) hello(context);
+            boolean due;
+            try (WorkStore store = new WorkStore(context)) { due = claimHello(store, System.currentTimeMillis()); }
+            if (due) hello(context);
         } catch (Exception error) { Log.d("IronpathWork", "Hello deferred", error); }
     }
-    /** Phone: ask the watch for diagnostics after our cursor. Returns {requested, reason}. */
+    /** Atomically: is a hello due (sent and attempted more than a minute ago)? If so, records the attempt. */
+    static boolean claimHello(WorkStore store, long nowWall) throws Exception {
+        return store.write(db -> {
+            if (!stale(store.value(db, "helloSentAt"), nowWall, HELLO_STALE_MS) || !stale(store.value(db, "helloAttemptAt"), nowWall, HELLO_STALE_MS)) return false;
+            WorkStore.set(db, "helloAttemptAt", Long.toString(nowWall));
+            return true;
+        });
+    }
+    private static boolean stale(String at, long nowWall, long maxAgeMs) {
+        if (at == null) return true;
+        long then = Long.parseLong(at);
+        return nowWall - then > maxAgeMs || nowWall < then;
+    }
+    /**
+     * Phone: ask the watch for diagnostics after our cursor. Returns {requested, reason}. Only one request
+     * chain runs at a time: while a request is in flight (younger than 10 s) another call reports
+     * requested:true without sending, since the running chain will deliver the same events.
+     */
     public static JSONObject requestDiagnostics(Context context) throws Exception {
-        String peer, cursor;
+        String peer;
         JSONObject hello;
         try (WorkStore store = new WorkStore(context)) {
             peer = store.state("phonePeer");
@@ -91,32 +192,57 @@ public final class WorkClient {
                 peer = nodes.size() == 1 ? nodes.keySet().iterator().next() : null;
             }
             hello = store.peerHello(peer);
-            cursor = store.state("diagWatchCursor");
         }
         if (peer == null) return new JSONObject().put("requested", false).put("reason", "noWatch");
         if (hello == null || !hello.getJSONObject("hello").getJSONArray("features").toString().contains("\"diag1\""))
             return new JSONObject().put("requested", false).put("reason", "legacyWatch");
-        long after = cursor == null ? 0 : Long.parseLong(cursor);
+        Long after;
+        try (WorkStore store = new WorkStore(context)) { after = claimDiagnostics(store, System.currentTimeMillis()); }
+        if (after == null) return new JSONObject().put("requested", true).put("reason", "");
         send(context, peer, new WorkProtocol(2, java.util.UUID.randomUUID().toString(), "diagRequest",
             new JSONObject().put("afterSeq", after).put("max", 150)));
         Diagnostics.record(context, "diag.request", new JSONObject().put("data", new JSONObject().put("afterSeq", after)));
         return new JSONObject().put("requested", true).put("reason", "");
+    }
+    /** Atomically starts a request chain step: the cursor to request after, or null while one is in flight. */
+    static Long claimDiagnostics(WorkStore store, long nowWall) throws Exception {
+        return store.write(db -> {
+            String inFlight = store.value(db, "diagInFlight");
+            if (inFlight != null && !stale(new JSONObject(inFlight).getString("at"), nowWall, DIAG_IN_FLIGHT_MS)) return null;
+            String cursor = store.value(db, "diagWatchCursor");
+            long after = cursor == null ? 0 : Long.parseLong(cursor);
+            WorkStore.set(db, "diagInFlight", new JSONObject().put("afterSeq", after).put("at", Long.toString(nowWall)).toString());
+            return after;
+        });
+    }
+    /**
+     * Phone: settles one diagChunk against the cursor. Returns {advanced, more}: a chunk that does not move the
+     * cursor (a duplicate answer to an overlapping request) is ignored; a final empty one ends the chain.
+     */
+    static JSONObject settleDiagnostics(WorkStore store, JSONObject chunk) throws Exception {
+        return store.write(db -> {
+            String cursor = store.value(db, "diagWatchCursor");
+            long previous = cursor == null ? 0 : Long.parseLong(cursor), last = chunk.getLong("lastSeq");
+            boolean advanced = last > previous, more = chunk.getBoolean("more");
+            if (advanced) WorkStore.set(db, "diagWatchCursor", Long.toString(last));
+            if (advanced || (!more && chunk.getJSONArray("events").length() == 0)) store.delete(db, "diagInFlight");
+            return new JSONObject().put("advanced", advanced).put("more", advanced && more);
+        });
     }
     /** Watch: answer a diagRequest with chunks (≤150 events, ≤90 KiB each). Not durable. */
     static void sendDiagnostics(Context context, String peer, JSONObject request) throws Exception {
         JSONObject chunk = Diagnostics.chunk(context, request.getLong("afterSeq"), request.getInt("max"), DIAG_CHUNK_BYTES);
         send(context, peer, new WorkProtocol(2, java.util.UUID.randomUUID().toString(), "diagChunk", chunk));
     }
-    /** Phone: import a diagChunk and continue while the watch has more. */
+    /** Phone: import a diagChunk and continue while the watch has more and the chunk moved the cursor. */
     static void importDiagnostics(Context context, String peer, JSONObject chunk) throws Exception {
         int added = Diagnostics.importEvents(context, chunk.getJSONArray("events"));
-        try (WorkStore store = new WorkStore(context)) {
-            String cursor = store.state("diagWatchCursor");
-            if (cursor == null || Long.parseLong(cursor) < chunk.getLong("lastSeq")) store.putState("diagWatchCursor", Long.toString(chunk.getLong("lastSeq")));
-        }
+        JSONObject settled;
+        try (WorkStore store = new WorkStore(context)) { settled = settleDiagnostics(store, chunk); }
+        if (!settled.getBoolean("advanced")) return; // duplicate or empty round: nothing to log, nothing to continue
         Diagnostics.record(context, "diag.import", new JSONObject().put("data", new JSONObject()
             .put("afterSeq", chunk.getLong("lastSeq")).put("received", added).put("more", chunk.getBoolean("more"))));
-        if (chunk.getBoolean("more")) requestDiagnostics(context);
+        if (settled.getBoolean("more")) requestDiagnostics(context);
     }
     /** Compat is cached so the 2 s phone poll never waits on a capability query. */
     static final long COMPAT_TTL_MS = 60_000;

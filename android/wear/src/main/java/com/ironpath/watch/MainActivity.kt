@@ -35,9 +35,16 @@ class MainActivity : ComponentActivity() {
     private val ambientObserver = AmbientLifecycleObserver(this, object : AmbientLifecycleObserver.AmbientLifecycleCallback {
         override fun onEnterAmbient(ambientDetails: AmbientLifecycleObserver.AmbientDetails) {
             ambient = AmbientState(true, ambientDetails.burnInProtectionRequired, ambient.tick + 1)
+            vm.ambient = true
+            DebugTrace.record(this@MainActivity, "debug.ambient", "ambient" to true)
         }
         override fun onUpdateAmbient() { ambient = ambient.copy(tick = ambient.tick + 1) }
-        override fun onExitAmbient() { ambient = AmbientState(tick = ambient.tick + 1) }
+        override fun onExitAmbient() {
+            ambient = AmbientState(tick = ambient.tick + 1)
+            vm.ambient = false
+            DebugTrace.record(this@MainActivity, "debug.ambient", "ambient" to false)
+            vm.refresh() // catch up at once instead of waiting out the slow ambient poll
+        }
     })
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -69,8 +76,16 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { vm.poll() } }
     }
 
-    override fun onResume() { super.onResume(); RestRuntime.foreground = true }
-    override fun onPause() { RestRuntime.foreground = false; super.onPause() }
+    override fun onResume() {
+        super.onResume()
+        RestRuntime.foreground = true
+        DebugTrace.record(this, "debug.app", "event" to "resume")
+    }
+    override fun onPause() {
+        RestRuntime.foreground = false
+        DebugTrace.record(this, "debug.app", "event" to "pause")
+        super.onPause()
+    }
 
     private fun requestNotifications(launchPermission: () -> Unit) {
         if (Build.VERSION.SDK_INT >= 33) launchPermission()

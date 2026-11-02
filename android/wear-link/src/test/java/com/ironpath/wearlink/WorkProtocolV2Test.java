@@ -41,6 +41,7 @@ public class WorkProtocolV2Test {
                 .put("receivedMutations", 0).put("pendingRestOps", 0).put("reviewCount", 0).put("lastSequence", 3).put("diagnosticsLastSeq", 9).put("measuredAtWall", 5)),
             new WorkProtocol(2, V2.uuid(), "diagRequest", new JSONObject().put("afterSeq", 0).put("max", 150)),
             new WorkProtocol(2, V2.uuid(), "diagChunk", new JSONObject().put("events", new JSONArray()).put("lastSeq", 0).put("more", false)),
+            new WorkProtocol(2, V2.uuid(), "diagConfig", new JSONObject().put("debug", true)),
         };
         for (WorkProtocol p : work) assertEquals(p.type, p.type, WorkProtocol.decode(bytes(p), WorkProtocol.PATH_V2).type);
         String restId = V2.uuid();
@@ -54,6 +55,21 @@ public class WorkProtocolV2Test {
             WorkProtocol.decode(bytes(p), WorkProtocol.REST_PATH);
             WorkProtocol.decode(bytes(p.acknowledgement("received", "ok", "")), WorkProtocol.REST_PATH);
         }
+    }
+    @Test public void diagConfigCarriesExactlyOneBoolean() throws Exception {
+        WorkProtocol config = new WorkProtocol(2, V2.uuid(), "diagConfig", new JSONObject().put("debug", false));
+        assertEquals(WorkProtocol.PATH_V2, config.path());
+        assertFalse(WorkProtocol.decode(bytes(config), WorkProtocol.PATH_V2).body.getBoolean("debug"));
+        assertThrows(Exception.class, () -> new WorkProtocol(2, V2.uuid(), "diagConfig", new JSONObject()));
+        assertThrows(Exception.class, () -> new WorkProtocol(2, V2.uuid(), "diagConfig", new JSONObject().put("debug", "true")));
+        assertThrows(Exception.class, () -> new WorkProtocol(2, V2.uuid(), "diagConfig", new JSONObject().put("debug", true).put("level", 2)));
+        assertThrows("v1 has no diagConfig", Exception.class, () -> new WorkProtocol(V2.uuid(), "diagConfig", new JSONObject().put("debug", true)));
+    }
+    @Test public void unknownPacketTypesFromANewerPeerAreRejected() throws Exception {
+        byte[] future = new JSONObject().put("version", 2).put("id", V2.uuid()).put("type", "futureType")
+            .put("body", new JSONObject().put("x", 1)).toString().getBytes(StandardCharsets.UTF_8);
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> WorkProtocol.decode(future, WorkProtocol.PATH_V2));
+        assertEquals("Unknown packet type", error.getMessage());
     }
     @Test public void packetsOnTheWrongPathAreRejected() throws Exception {
         assertThrows(Exception.class, () -> WorkProtocol.decode(bytes(V2.snapshot(1)), WorkProtocol.PATH));

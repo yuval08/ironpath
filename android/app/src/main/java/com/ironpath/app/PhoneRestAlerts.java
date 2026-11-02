@@ -132,6 +132,11 @@ public final class PhoneRestAlerts implements RestEffects {
             alarms.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, deadline, intent);
         }
         String key = timer.optString("timerId") + ":" + timer.optLong("revision");
+        try {
+            Diagnostics.debug(context, "debug.alarm", new JSONObject().put("action", "set").put("alarm", "backup")
+                .put("timer", Diagnostics.shortId(timer.optString("timerId"))).put("rev", timer.optLong("revision"))
+                .put("inMs", timer.optLong("remainingMs")).put("exact", exact).put("repeat", key.equals(lastScheduled)));
+        } catch (Exception ignored) { /* diagnostics only */ }
         if (key.equals(lastScheduled)) return;
         lastScheduled = key;
         try {
@@ -145,7 +150,11 @@ public final class PhoneRestAlerts implements RestEffects {
     static void cancelBackup(Context context) {
         AlarmManager alarms = context.getSystemService(AlarmManager.class);
         PendingIntent intent = backupIntent(context, "", 0, 0, PendingIntent.FLAG_NO_CREATE);
-        if (alarms != null && intent != null) { alarms.cancel(intent); intent.cancel(); }
+        if (alarms != null && intent != null) {
+            alarms.cancel(intent); intent.cancel();
+            try { Diagnostics.debug(context, "debug.alarm", new JSONObject().put("action", "cancel").put("alarm", "backup")); }
+            catch (Exception ignored) { /* diagnostics only */ }
+        }
         lastScheduled = null;
     }
     /** Posts the backup "Rest complete" alert. Returns whether it was posted. */

@@ -4,9 +4,9 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { db, requestPersistentStorage } from '@/db/db';
 import { ensureSeeded, syncPlansWithPrograms } from '@/db/repository';
 import { migrateAll } from '@/db/migrations';
-import { reconcileWatchInbox } from '@/watch/transport';
+import { reconcileWatchInbox, releaseStaleFreeze } from '@/watch/transport';
 import { WatchLink, watchLinkSupported } from '@/utils/watchLink';
-import { recordJsDiagnostic } from '@/watch/diagnostics';
+import { applyDebugLogging, recordDebugDiagnostic, recordJsDiagnostic } from '@/watch/diagnostics';
 import type {
   FinalAssessment,
   ImportedWeight,
@@ -58,7 +58,6 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     void (async () => {
       try {
         await ensureSeeded();
-        await reconcileWatchInbox();
       } catch (error) {
         // Without this the whole app would sit on "Loading your plan…" forever —
         // including Settings, so there would be no way to export a backup of data
@@ -75,6 +74,9 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       if (cancelled) return;
       setStoragePersisted(persisted);
       setSeeded(true);
+      // The watch never gates the app: a slow or failing link must not hold
+      // "Loading your plan…" or show the database recovery screen.
+      void startupWatchReconcile();
     })();
     return () => {
       cancelled = true;
@@ -83,26 +85,47 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!seeded) return;
+    let slowAt = 0;
     const reconcile = () => {
-      if (document.visibilityState === 'visible')
-        void reconcileWatchInbox().catch((error: unknown) => {
+      if (document.visibilityState !== 'visible') return;
+      const started = Date.now();
+      void reconcileWatchInbox()
+        .then(() => {
+          // Debug logging: slow reconciles only (the poll runs every 2 s), at most every 10 s.
+          const ms = Date.now() - started;
+          if (ms >= 500 && started - slowAt >= 10_000) {
+            slowAt = started;
+            void recordDebugDiagnostic('js.debug.reconcile', { data: { ms } });
+          }
+        })
+        .catch((error: unknown) => {
           console.error('[watch] could not reconcile pending commands', error);
           void recordJsDiagnostic('js.error', {
-            data: { stage: 'reconcile', message: String(error).slice(0, 300) },
+            data: {
+              stage: 'reconcile',
+              message: String(error).slice(0, 300),
+              ms: Date.now() - started,
+            },
           });
         });
     };
+    const visibility = () =>
+      void recordDebugDiagnostic('js.debug.visibility', {
+        data: { state: document.visibilityState },
+      });
     // Native inbox, ACK or watch status changes import at once; the poll is a fallback.
     const changed = watchLinkSupported()
       ? WatchLink.addListener('workChanged', reconcile).catch(() => null)
       : null;
     const interval = window.setInterval(reconcile, 2000);
     document.addEventListener('visibilitychange', reconcile);
+    document.addEventListener('visibilitychange', visibility);
     window.addEventListener('focus', reconcile);
     return () => {
       void changed?.then((handle) => handle?.remove()).catch(() => {});
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', reconcile);
+      document.removeEventListener('visibilitychange', visibility);
       window.removeEventListener('focus', reconcile);
     };
   }, [seeded]);
@@ -118,6 +141,12 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     const row = await db.settings.toCollection().first();
     return row ? migrateAll([row])[0] : undefined;
   }, [seeded]);
+
+  // Settings → Debug logging, on startup and on every change (phone and, through it, the watch).
+  const debugLogging = settings?.debugLogging;
+  useEffect(() => {
+    if (debugLogging !== undefined) void applyDebugLogging(debugLogging);
+  }, [debugLogging]);
 
   // Same resolution order as repository.getPlan(): the pinned plan, else the first
   // non-archived one, else whatever exists. Both must agree or a write through the
@@ -195,6 +224,23 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   );
 
   return <AppDataContext.Provider value={value}>{children}</AppDataContext.Provider>;
+}
+
+/** Clears freezes a killed app left behind, then imports what the watch queued. */
+async function startupWatchReconcile(): Promise<void> {
+  const started = Date.now();
+  try {
+    await releaseStaleFreeze('');
+    await reconcileWatchInbox();
+    await recordJsDiagnostic('js.startup.reconcile', {
+      data: { ok: true, ms: Date.now() - started },
+    });
+  } catch (error) {
+    console.error('[watch] startup reconcile failed', error);
+    await recordJsDiagnostic('js.startup.reconcile', {
+      data: { ok: false, ms: Date.now() - started, error: String(error).slice(0, 200) },
+    });
+  }
 }
 
 export function useAppData(): AppData {

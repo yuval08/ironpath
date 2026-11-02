@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 /** Bumped whenever the persisted shape changes; see src/db/migrations.ts. */
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 /* ------------------------------------------------------------------ */
 /* Primitives                                                          */
@@ -329,6 +329,10 @@ export const workoutSessionSchema = entityBase.extend({
   completedAt: z.string().nullable().default(null),
   /** Accumulated active seconds, excluding paused time. */
   elapsedSeconds: z.number().default(0),
+  /** Wall ms when `elapsedSeconds` was last saved; a running timer resumes from it. */
+  elapsedSavedAt: z.number().nullable().optional(),
+  /** The workout stopwatch was paused when last saved. */
+  timerPaused: z.boolean().optional(),
   warmUp: z.array(warmUpItemResultSchema),
   warmUpCompletedAt: z.string().nullable().default(null),
   results: z.array(exerciseResultSchema),
@@ -385,6 +389,10 @@ export const userSettingsSchema = entityBase.extend({
   /** Which plan the app is currently training; null resolves to the first non-archived plan. */
   activePlanId: z.string().nullable().default(null),
   bandLabels: z.record(bandResistanceSchema, z.string()).default(DEFAULT_BAND_LABELS),
+  /** Send an in-progress workout to a connected v2 watch without a tap. */
+  autoSendToWatch: z.boolean().default(true),
+  /** Verbose phone + watch diagnostics with the longer history (5000 events / 30 days per device). */
+  debugLogging: z.boolean().default(true),
 });
 export type UserSettings = z.infer<typeof userSettingsSchema>;
 

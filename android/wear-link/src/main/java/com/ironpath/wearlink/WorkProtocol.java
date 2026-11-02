@@ -26,7 +26,9 @@ public final class WorkProtocol {
     public static final List<String> RESULT_CODES = Arrays.asList("ok", "noop", "fieldConflict", "setMissing",
         "exerciseChanged", "exerciseSkipped", "unsupportedStyle", "sessionClosed", "epochMismatch", "sequenceReused",
         "idReused", "invalid", "reviewMissing", "pending", "closed", "frozen", "stale");
-    static final Set<String> WORK_V2_TYPES = set("hello", "snapshot", "mutation", "result", "ack", "control", "status", "diagRequest", "diagChunk");
+    static final Set<String> WORK_V2_TYPES = set("hello", "snapshot", "mutation", "result", "ack", "control", "status", "diagRequest", "diagChunk",
+        // Phone → watch debug logging switch. Not durable and never acknowledged; builds before it reject it as unknown.
+        "diagConfig");
     static final Set<String> REST_TYPES = set("restOp", "restState", "restArmed");
 
     public final int version;
@@ -181,6 +183,7 @@ public final class WorkProtocol {
                 keys(body, req("afterSeq", "max")); count(body, "afterSeq"); range(body, "max", 1, 150);
                 break;
             case "diagChunk": validateDiagChunk(); break;
+            case "diagConfig": keys(body, req("debug")); bool(body, "debug"); break;
             case "restOp": validateRestOp(); break;
             case "restState": validateRestState(); break;
             default: validateRestArmed();

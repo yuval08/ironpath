@@ -3,7 +3,8 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { makePlan, makeResult, makeSession, makeSettings } from '@/test/factories';
 import { db } from '@/db/db';
-import { completeSession, getSuggestions } from '@/db/repository';
+import { completeSession, getSuggestions, SessionChangedError } from '@/db/repository';
+import { WatchTimeoutError } from '@/watch/transport';
 import WorkoutScreen from './WorkoutScreen';
 import { WorkoutAlertsProvider } from '@/state/WorkoutAlertsProvider';
 
@@ -14,6 +15,15 @@ vi.mock('react-router-dom', () => ({
 }));
 vi.mock('@/state/AppDataProvider', () => ({ useAppData: () => mocks.data }));
 vi.mock('@/state/ToastProvider', () => ({ useToast: () => ({ toast: mocks.toast }) }));
+/** Set per test to hold or fail the watch barrier; the real one runs otherwise. */
+const barrier = vi.hoisted(() => ({ begin: null as null | ((id: string) => Promise<unknown>) }));
+vi.mock('@/watch/transport', async (original) => {
+  const actual = await original<typeof import('@/watch/transport')>();
+  return {
+    ...actual,
+    beginFinish: (id: string) => (barrier.begin ?? actual.beginFinish)(id),
+  };
+});
 vi.mock('@/db/repository', async (original) => ({
   ...(await original<typeof import('@/db/repository')>()),
   completeSession: vi.fn(),
@@ -25,6 +35,7 @@ let cleanup: (() => Promise<void>) | undefined;
 
 beforeEach(async () => {
   vi.resetAllMocks();
+  barrier.begin = null;
   await db.sessions.clear();
   await db.plans.clear();
   await db.meta.clear();
@@ -271,5 +282,92 @@ describe('workout completion failure recovery', () => {
     await act(async () => preset.click());
     await press('Mark set 2 of 2 incomplete');
     expect(resting()).toBe(true);
+  });
+});
+
+describe('finish waits on the watch with visible progress', () => {
+  const saveButton = () => document.querySelector<HTMLButtonElement>('.sheet .btn.primary')!;
+
+  it('shows what it is waiting for, then completes when the watch confirms', async () => {
+    let confirm!: () => void;
+    barrier.begin = () => new Promise((resolve) => (confirm = () => resolve({ freezeId: '' })));
+    vi.mocked(completeSession).mockImplementationOnce(async (s) => s);
+    const ui = await render();
+    await ui.click('Save & complete workout');
+    expect(saveButton().textContent).toBe('Waiting for watch…');
+    expect(document.querySelector('.sheet [role="status"]')!.textContent).toContain('10 s');
+    expect(saveButton().disabled).toBe(true);
+    await act(async () => confirm());
+    await act(async () => {
+      await vi.waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/progress'));
+    });
+  });
+
+  it('offers completing without the watch when the barrier times out', async () => {
+    barrier.begin = () => Promise.reject(new WatchTimeoutError('The watch has not confirmed.'));
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const ui = await render();
+    await ui.click('Save & complete workout');
+    await act(async () => {
+      await vi.waitFor(() =>
+        expect(mocks.toast).toHaveBeenCalledWith('The watch has not confirmed.'),
+      );
+    });
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(completeSession).not.toHaveBeenCalled();
+    expect(saveButton()).toMatchObject({ textContent: 'Save & complete workout', disabled: false });
+    confirm.mockRestore();
+  });
+
+  it('retries once from the latest values when a watch set lands during the save', async () => {
+    vi.mocked(completeSession)
+      .mockRejectedValueOnce(new SessionChangedError('changed'))
+      .mockImplementationOnce(async (s) => s);
+    const ui = await render();
+    await ui.click('Save & complete workout');
+    await act(async () => {
+      await vi.waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/progress'));
+    });
+    expect(completeSession).toHaveBeenCalledTimes(2);
+    expect(mocks.toast).not.toHaveBeenCalledWith('Could not save workout. Please try again.');
+  });
+});
+
+describe('workout stopwatch survives an app kill', () => {
+  const timer = () => document.querySelector('.timer-value')!.textContent;
+
+  it('counts the time the app was killed for while the timer ran', async () => {
+    await db.sessions.update('session_test', {
+      elapsedSeconds: 100,
+      elapsedSavedAt: Date.now() - 60_000,
+      timerPaused: false,
+    });
+    await render(false);
+    expect(timer()).toBe('2:40');
+    expect(document.querySelector('[aria-label="Pause timer"]')).not.toBeNull();
+  });
+
+  it('reopens a paused workout paused, and saves a pause at once', async () => {
+    await db.sessions.update('session_test', {
+      elapsedSeconds: 100,
+      elapsedSavedAt: Date.now() - 60_000,
+      timerPaused: true,
+    });
+    await render(false);
+    expect(timer()).toBe('1:40');
+    const start = document.querySelector<HTMLButtonElement>('[aria-label="Start timer"]')!;
+    await act(async () => start.click());
+    await act(async () => {
+      await vi.waitFor(async () =>
+        expect((await db.sessions.get('session_test'))!.timerPaused).toBe(false),
+      );
+    });
+    const pause = document.querySelector<HTMLButtonElement>('[aria-label="Pause timer"]')!;
+    await act(async () => pause.click());
+    await act(async () => {
+      await vi.waitFor(async () =>
+        expect((await db.sessions.get('session_test'))!.timerPaused).toBe(true),
+      );
+    });
   });
 });

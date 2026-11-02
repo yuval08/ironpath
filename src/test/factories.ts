@@ -150,6 +150,8 @@ export function makeSettings(overrides: Partial<UserSettings> = {}): UserSetting
     autoCollapseCompleted: true,
     activePlanId: null,
     bandLabels: DEFAULT_BAND_LABELS,
+    autoSendToWatch: true,
+    debugLogging: true,
     ...overrides,
   };
 }

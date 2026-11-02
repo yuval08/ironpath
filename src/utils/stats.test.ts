@@ -12,6 +12,8 @@ import {
   exerciseReps,
   exerciseVolume,
   formatDuration,
+  MAX_UNSEEN_ELAPSED_SECONDS,
+  resumedElapsed,
   maxDurationForExercise,
   maxRepsForExercise,
   painLevel,
@@ -269,6 +271,29 @@ describe('formatDuration', () => {
 
   it('formats hours once past 60 minutes', () => {
     expect(formatDuration(3661)).toBe('1:01:01');
+  });
+});
+
+describe('resumedElapsed', () => {
+  const base = {
+    elapsedSeconds: 100,
+    elapsedSavedAt: 1_000_000,
+    timerPaused: false,
+    warmUpCompletedAt: '2026-10-30T18:00:00.000Z',
+    status: 'inProgress' as const,
+  };
+  it('keeps counting a running stopwatch across an app kill', () => {
+    expect(resumedElapsed(base, 1_000_000 + 40 * 60_000)).toBe(100 + 40 * 60);
+  });
+  it('reopens a paused, unsaved or legacy session where it stopped', () => {
+    expect(resumedElapsed({ ...base, timerPaused: true }, 2_000_000)).toBe(100);
+    expect(resumedElapsed({ ...base, elapsedSavedAt: undefined }, 2_000_000)).toBe(100);
+    expect(resumedElapsed({ ...base, warmUpCompletedAt: null }, 2_000_000)).toBe(100);
+    expect(resumedElapsed({ ...base, status: 'completed' }, 2_000_000)).toBe(100);
+  });
+  it('caps the unseen gap of a workout left open overnight', () => {
+    expect(resumedElapsed(base, 1_000_000 + 24 * 3_600_000)).toBe(100 + MAX_UNSEEN_ELAPSED_SECONDS);
+    expect(resumedElapsed(base, 0)).toBe(100);
   });
 });
 

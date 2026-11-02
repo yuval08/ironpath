@@ -36,8 +36,8 @@ object RestRuntime {
     /** True while MainActivity is resumed: the screen already shows the end, so no notification. */
     @Volatile var foreground = false
 
-    /** Last (timerId|localRev|armed|reason) reported, so re-arms don't enqueue duplicate packets. */
-    private var lastReport: String? = null
+    /** Last alarm key recorded as `rest.scheduled`, so idempotent re-arms don't flood the event log. */
+    private var lastScheduled: String? = null
 
     fun precise(context: Context): Boolean =
         Build.VERSION.SDK_INT < 31 || context.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
@@ -85,12 +85,27 @@ object RestRuntime {
         manager.cancel(alarm(context, null))
         if (rest == null) {
             context.stopService(Intent(context, RestTimerService::class.java))
+            if (lastScheduled != null) {
+                lastScheduled = null
+                DebugTrace.record(context, "debug.alarm", "action" to "cancel", "alarm" to "rest")
+            }
         } else {
             context.getSystemService(NotificationManager::class.java).cancel(DONE)
             val token = alarm(context, rest)
             val exact = precise(context)
             if (exact) manager.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, rest.endsElapsed, token)
             else manager.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, rest.endsElapsed, token)
+            val key = "${rest.timerId}|${rest.localRev}|${rest.endsElapsed}|$exact"
+            if (key != lastScheduled) {
+                lastScheduled = key
+                DebugTrace.record(context, "debug.alarm", "action" to "set", "alarm" to "rest",
+                    "timer" to Diagnostics.shortId(rest.timerId), "localRev" to rest.localRev,
+                    "inMs" to rest.remainingAt(SystemClock.elapsedRealtime()), "exact" to exact)
+                Diagnostics.record(context, "rest.scheduled", JSONObject().put("timerId", rest.timerId)
+                    .put("revision", rest.revision ?: JSONObject.NULL).put("data", JSONObject()
+                        .put("localRev", rest.localRev).put("remainingMs", rest.remainingAt(SystemClock.elapsedRealtime()))
+                        .put("exact", exact).put("scheduler", "alarm")))
+            }
             report(context, rest, exact)
         }
         Ongoing.update(context, snapshot)
@@ -99,8 +114,10 @@ object RestRuntime {
     }
 
     /**
-     * Tells the phone whether this revision's wrist alert is armed, so it can drop its backup.
-     * The store substitutes `pendingOps` itself while local rest ops are unconfirmed.
+     * Tells the phone whether the wrist alert for the timer's authoritative revision is armed, so it can
+     * drop its backup. The store de-duplicates on the wire body (timer, revision, armed, reason), so a
+     * re-arm sends nothing new, but a revision the phone just assigned (watch-started rest, confirmed
+     * ±15 s) or a consumed pending op always gets reported. It also records the decision (`rest.armed`).
      */
     private fun report(context: Context, rest: RestUi, exact: Boolean) {
         if (rest.test) return
@@ -111,12 +128,9 @@ object RestRuntime {
             else -> "ok"
         }
         val armed = reason == "ok"
-        val key = "${rest.timerId}|${rest.localRev}|$armed|$reason"
-        if (key == lastReport) return
         try {
-            WorkStore(context).use { it.reportArmed(rest.timerId, rest.localRev, armed, reason, exact) }
-            lastReport = key
-            WorkClient.flush(context)
+            val queued = WorkStore(context).use { it.reportArmed(rest.timerId, rest.localRev, armed, reason, exact) }
+            if (queued) WorkClient.flush(context)
         } catch (error: Exception) {
             android.util.Log.w(TAG, "Could not report armed state", error) // legacy mode or storage error
         }
@@ -139,7 +153,10 @@ object RestRuntime {
     /** Rest end: claim once, buzz once, notify only when the app is not on screen. */
     @Synchronized fun deliver(context: Context, id: String, localRev: Long, source: String) {
         val now = SystemClock.elapsedRealtime()
-        val timer = WorkStore(context).use { it.claimRest(id, localRev, now) } ?: return
+        val timer = WorkStore(context).use { it.claimRest(id, localRev, now) }
+        DebugTrace.record(context, "debug.alarm", "action" to "fire", "alarm" to "rest", "source" to source,
+            "timer" to Diagnostics.shortId(id), "localRev" to localRev, "claimed" to (timer != null))
+        if (timer == null) return
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.cancel(DONE)
         context.getSystemService(AlarmManager::class.java).cancel(alarm(context, null))

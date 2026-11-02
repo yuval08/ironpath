@@ -1,6 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { WatchLink, watchLinkSupported } from '@/utils/watchLink';
 import {
+  autoSendStatus,
+  autoSendToWatch,
+  subscribeAutoSend,
   sendWorkoutToWatch,
   takePhoneControl,
   allowOfflinePhoneControl,
@@ -9,20 +12,64 @@ import {
   WatchUnavailableError,
   consumeTransferredRest,
 } from '@/watch/transport';
-import type { WatchSelection } from '@/watch/transport';
+import type { AutoSendResult, PhoneWatchStatus, WatchSelection } from '@/watch/transport';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { WatchRecovery } from './WatchRecovery';
 import { WatchSyncStatus, useWatchSyncStatus } from './WatchSyncStatus';
 import { db } from '@/db/db';
 import { WATCH_SELECTED_KEY } from '@/watch/sessionSync';
 import { useWorkoutAlerts } from '@/state/WorkoutAlertsProvider';
+import { useAppData } from '@/state/AppDataProvider';
+
+/** The last auto-send outcome for this session (module state in transport.ts). */
+function useAutoSendResult(sessionId: string): AutoSendResult | undefined {
+  const read = useCallback(() => autoSendStatus(sessionId), [sessionId]);
+  return useSyncExternalStore(subscribeAutoSend, read, read);
+}
+
+/** Auto-sends again when the watch link becomes shared (watch back in range or reconnected). */
+function useAutoSendOnReconnect(sessionId: string, link: PhoneWatchStatus['link'] | undefined) {
+  const previous = useRef(link);
+  useEffect(() => {
+    const before = previous.current;
+    previous.current = link;
+    if (link === 'shared' && before !== undefined && before !== 'shared')
+      void autoSendToWatch(sessionId, 'reconnect');
+  }, [sessionId, link]);
+}
+
+/** Status line when no manual send has run on this card yet. */
+export function watchCardMessage(input: {
+  onWatch: boolean;
+  confirmed: boolean;
+  autoSend: boolean;
+  link: PhoneWatchStatus['link'] | undefined;
+  auto: AutoSendResult | undefined;
+}): string {
+  const { onWatch, confirmed, autoSend, link, auto } = input;
+  if (onWatch)
+    return confirmed
+      ? 'On your watch. Log sets and rest from either screen.'
+      : 'Sent to your watch. Waiting for it to confirm.';
+  if (auto?.state === 'skipped' && auto.reason === 'otherWorkout')
+    return 'Your watch shows another unfinished workout. Switch it to this one below.';
+  if (auto?.state === 'failed')
+    return 'Could not send this workout automatically. It retries when the watch reconnects, or send it below.';
+  if (autoSend && link === 'offline')
+    return 'Your watch is out of reach. This workout goes to it when it reconnects.';
+  return 'Send this workout to see it on your watch.';
+}
 
 export function WatchWorkoutHandoff({ sessionId }: { sessionId: string }) {
   const selected = useLiveQuery(watchSelection, [], undefined);
   const [busy, setBusy] = useState(false);
   const { rest } = useWorkoutAlerts();
-  const [message, setMessage] = useState('Send this workout to see it on your watch.');
+  const { settings } = useAppData();
+  // Null until a manual action reports something; the card derives its line otherwise.
+  const [message, setMessage] = useState<string | null>(null);
   const status = useWatchSyncStatus(sessionId);
+  const auto = useAutoSendResult(sessionId);
+  useAutoSendOnReconnect(sessionId, status?.link);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -78,6 +125,16 @@ export function WatchWorkoutHandoff({ sessionId }: { sessionId: string }) {
   const owns =
     legacy && (!selected.owner || selected.owner === 'watch' || selected.owner === 'pausing');
   const switching = shared && selected.sessionId !== sessionId;
+  const onWatch = shared && selected.sessionId === sessionId;
+  const line =
+    message ??
+    watchCardMessage({
+      onWatch,
+      confirmed: !!selected?.confirmed,
+      autoSend: settings?.autoSendToWatch ?? true,
+      link: status?.link,
+      auto,
+    });
   const restBlocksSend = !shared && status?.link !== 'shared' && rest.remaining != null;
   const takeControl = async () => {
     setBusy(true);
@@ -108,7 +165,7 @@ export function WatchWorkoutHandoff({ sessionId }: { sessionId: string }) {
       <div className="card">
         <h3>Galaxy Watch</h3>
         <WatchSyncStatus status={status} />
-        <p role="status">{message}</p>
+        <p role="status">{line}</p>
         {owns && (
           <p>
             <strong>Watch control active.</strong> Take control here before editing sets on the
@@ -143,9 +200,16 @@ export function WatchWorkoutHandoff({ sessionId }: { sessionId: string }) {
             Resume paused watch rest ({selected.restTransfer.seconds}s)
           </button>
         )}
-        <button className="btn" disabled={busy || restBlocksSend} onClick={() => void send()}>
-          {busy ? 'Sending…' : switching ? 'Switch watch to this workout' : 'Send workout to watch'}
-        </button>
+        {/* Auto-send covers the usual case; the button stays for skips, failures and auto-send off. */}
+        {!(onWatch && selected?.confirmed) && (
+          <button className="btn" disabled={busy || restBlocksSend} onClick={() => void send()}>
+            {busy
+              ? 'Sending…'
+              : switching
+                ? 'Switch watch to this workout'
+                : 'Send workout to watch'}
+          </button>
+        )}
         <p className="muted tiny">
           {restBlocksSend
             ? 'Finish or skip the current phone rest before sending the workout.'

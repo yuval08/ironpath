@@ -142,6 +142,18 @@ export const MIGRATIONS: RecordMigration[] = [
           >)
         : row,
   },
+  {
+    to: 7,
+    describe: 'Watch auto-send and debug logging preferences',
+    migrate: (row) =>
+      row.weightUnit === undefined
+        ? row
+        : {
+            ...row,
+            autoSendToWatch: row.autoSendToWatch ?? true,
+            debugLogging: row.debugLogging ?? true,
+          },
+  },
 ];
 
 export function migrateRecord<T extends { schemaVersion?: number }>(row: T): T {

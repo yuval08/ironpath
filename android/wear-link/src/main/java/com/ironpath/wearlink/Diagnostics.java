@@ -16,19 +16,33 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * Bounded diagnostic history (design §5): at most 500 events per device and 14 days. It is its own
- * database file, so pruning can never touch pending work. Recording never throws.
+ * Bounded diagnostic history (design §5): at most 500 events per device and 14 days, or 5000 and 30 days
+ * while debug logging is on. It is its own database file, so pruning can never touch pending work.
+ * Recording never throws.
  */
 public final class Diagnostics extends SQLiteOpenHelper {
     public static final int MAX_PER_DEVICE = 500;
     public static final long MAX_AGE_MS = 14L * 24 * 60 * 60 * 1000;
+    /** Retention while debug logging is on (Settings → Debug logging, sent to the watch as diagConfig). */
+    public static final int DEBUG_MAX_PER_DEVICE = 5000;
+    public static final long DEBUG_MAX_AGE_MS = 30L * 24 * 60 * 60 * 1000;
+    /** Debug logging before the phone has ever set it: on, matching the phone setting's default. */
+    static final boolean DEFAULT_DEBUG = true;
+    /** recent() returns at most this many events (export reads both devices at debug retention). */
+    public static final int MAX_RECENT = 2 * DEBUG_MAX_PER_DEVICE;
     static final int MAX_DATA_BYTES = 2048;
     public static final List<String> TYPES = Collections.unmodifiableList(Arrays.asList(
         "app.start", "perm.snapshot", "sync.peer", "sync.hello", "sync.snapshot", "sync.mutation", "sync.review",
         "sync.queueFull", "sync.storageFailure", "sync.freeze", "sync.unfreeze", "sync.closed", "sync.migration",
         "rest.op", "rest.scheduled", "rest.armed", "rest.callback", "rest.delivered", "rest.suppressed", "rest.fallback",
-        "rest.recovered", "rest.failure", "rest.feedback", "diag.request", "diag.import"));
+        "rest.recovered", "rest.failure", "rest.feedback", "diag.request", "diag.import",
+        // Link health (bug scan 2026-11-01): resend throttling, ignored re-deliveries, stale peers, rest watermark resets.
+        "sync.outbox", "sync.duplicate", "sync.stalePeer", "rest.watermark",
+        // Debug logging switch, and the verbose events it enables (recorded only through debug()).
+        "diag.config", "debug.packet", "debug.flush", "debug.alarm", "debug.service", "debug.ambient", "debug.app"));
     private static Diagnostics instance;
+    /** Cached meta "debug" flag; null until read. Reset with the store instance. */
+    private static volatile Boolean debugFlag;
     private static Context owner;
     /** Tests force the device role; null means "ask the package manager". */
     static String deviceOverride;
@@ -44,7 +58,7 @@ public final class Diagnostics extends SQLiteOpenHelper {
 
     static synchronized Diagnostics store(Context c) {
         Context app = c.getApplicationContext() != null ? c.getApplicationContext() : c;
-        if (instance == null || owner != app) { instance = new Diagnostics(app); owner = app; }
+        if (instance == null || owner != app) { instance = new Diagnostics(app); owner = app; debugFlag = null; }
         return instance;
     }
     public static String device(Context c) {
@@ -52,6 +66,50 @@ public final class Diagnostics extends SQLiteOpenHelper {
         return c.getPackageManager().hasSystemFeature("android.hardware.type.watch") ? "watch" : "phone";
     }
     public static boolean known(String type) { return TYPES.contains(type) || (type != null && type.startsWith("js.") && type.length() <= 40); }
+
+    /** Whether verbose (debug.*) events are recorded and the longer retention applies. Never throws. */
+    public static boolean isDebug(Context c) {
+        Boolean cached = debugFlag;
+        if (cached != null) return cached;
+        try {
+            Diagnostics store = store(c);
+            synchronized (store) { return debugFlag(store.getReadableDatabase()); }
+        } catch (Throwable error) { return DEFAULT_DEBUG; }
+    }
+    private static boolean debugFlag(SQLiteDatabase db) {
+        Boolean cached = debugFlag;
+        if (cached != null) return cached;
+        String value = meta(db, "debug");
+        boolean enabled = value == null ? DEFAULT_DEBUG : Boolean.parseBoolean(value);
+        debugFlag = enabled;
+        return enabled;
+    }
+    /** Phone setting or the watch's diagConfig. Records diag.config when the flag changes. Never throws. */
+    public static void setDebug(Context c, boolean enabled, String source) {
+        try {
+            Diagnostics store = store(c);
+            boolean before;
+            synchronized (store) {
+                before = debugFlag(store.getReadableDatabase());
+                ContentValues row = new ContentValues(); row.put("key", "debug"); row.put("value", Boolean.toString(enabled));
+                store.getWritableDatabase().insertWithOnConflict("meta", null, row, SQLiteDatabase.CONFLICT_REPLACE);
+                debugFlag = enabled;
+            }
+            if (before != enabled) record(c, "diag.config", new JSONObject().put("data", new JSONObject()
+                .put("debug", enabled).put("source", source == null ? "local" : source)));
+        } catch (Throwable error) { Log.w("IronpathDiag", "Debug flag not saved", error); }
+    }
+    public static void setDebug(Context c, boolean enabled) { setDebug(c, enabled, "local"); }
+    /** Records a verbose event only while debug logging is on. Keep {@code data} small. Never throws. */
+    public static void debug(Context c, String type, JSONObject data) {
+        try {
+            if (isDebug(c)) record(c, type, new JSONObject().put("data", data == null ? new JSONObject() : data));
+        } catch (Throwable error) { Log.w("IronpathDiag", "Diagnostic event dropped", error); }
+    }
+    /** First 8 characters of an id or node id, for compact debug events. */
+    public static String shortId(String value) {
+        return value == null ? "" : value.length() <= 8 ? value : value.substring(0, 8);
+    }
 
     /** fields may include sessionId, timerId, revision, opId and data (object). Never throws. */
     public static void record(Context c, String type, JSONObject fields) {
@@ -120,15 +178,15 @@ public final class Diagnostics extends SQLiteOpenHelper {
             if (!event.isNull("opId")) row.put("op", event.getString("opId"));
             row.put("data", event.getJSONObject("data").toString());
             boolean inserted = db.insertWithOnConflict("events", null, row, SQLiteDatabase.CONFLICT_IGNORE) != -1;
-            prune(db, event.getString("device"), System.currentTimeMillis());
+            prune(db, event.getString("device"), System.currentTimeMillis(), debugFlag(db));
             db.setTransactionSuccessful();
             return inserted;
         } finally { db.endTransaction(); }
     }
-    private static void prune(SQLiteDatabase db, String device, long now) {
-        db.execSQL("DELETE FROM events WHERE at < ?", new Object[]{now - MAX_AGE_MS});
+    private static void prune(SQLiteDatabase db, String device, long now, boolean debug) {
+        db.execSQL("DELETE FROM events WHERE at < ?", new Object[]{now - (debug ? DEBUG_MAX_AGE_MS : MAX_AGE_MS)});
         db.execSQL("DELETE FROM events WHERE device = ? AND seq NOT IN (SELECT seq FROM events WHERE device = ? ORDER BY seq DESC LIMIT "
-            + MAX_PER_DEVICE + ")", new Object[]{device, device});
+            + (debug ? DEBUG_MAX_PER_DEVICE : MAX_PER_DEVICE) + ")", new Object[]{device, device});
     }
     private static JSONObject event(Cursor c) throws Exception {
         return new JSONObject().put("id", c.getString(1)).put("seq", c.getLong(0)).put("device", c.getString(2))
@@ -143,13 +201,13 @@ public final class Diagnostics extends SQLiteOpenHelper {
     public static JSONArray recent(Context c, String deviceOrNull, int limit) {
         JSONArray events = new JSONArray();
         try (Cursor cursor = store(c).getReadableDatabase().rawQuery("SELECT " + COLUMNS + " FROM events"
-            + (deviceOrNull == null ? "" : " WHERE device=?") + " ORDER BY at DESC, seq DESC LIMIT " + Math.max(0, Math.min(limit, 1000)),
+            + (deviceOrNull == null ? "" : " WHERE device=?") + " ORDER BY at DESC, seq DESC LIMIT " + Math.max(0, Math.min(limit, MAX_RECENT)),
             deviceOrNull == null ? null : new String[]{deviceOrNull})) {
             while (cursor.moveToNext()) events.put(event(cursor));
         } catch (Exception error) { Log.w("IronpathDiag", "Diagnostics unavailable", error); }
         return events;
     }
-    /** {phone:{count,oldestAt}, watch:{count,oldestAt,lastRetrievedAt}} */
+    /** {phone:{count,oldestAt}, watch:{count,oldestAt,lastRetrievedAt}, debug} */
     public static JSONObject summary(Context c) {
         JSONObject summary = new JSONObject();
         try {
@@ -162,6 +220,7 @@ public final class Diagnostics extends SQLiteOpenHelper {
             }
             String retrieved = meta(db, "lastRetrievedAt");
             summary.getJSONObject("watch").put("lastRetrievedAt", retrieved == null ? JSONObject.NULL : Long.parseLong(retrieved));
+            summary.put("debug", isDebug(c));
         } catch (Exception error) { Log.w("IronpathDiag", "Diagnostics unavailable", error); }
         return summary;
     }

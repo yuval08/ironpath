@@ -11,4 +11,10 @@ class WatchApplication : Application(), RestEffects.Provider {
     }
 
     override fun restEffects(): RestEffects = effects
+
+    override fun onCreate() {
+        super.onCreate()
+        // Process start (app launch, or a background wake by the link listener or an alarm).
+        DebugTrace.record(this, "debug.app", "event" to "process")
+    }
 }

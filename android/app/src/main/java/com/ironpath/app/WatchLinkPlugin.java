@@ -30,6 +30,16 @@ public final class WatchLinkPlugin extends Plugin {
         ContextCompat.registerReceiver(getContext(), workChanged, new IntentFilter("com.ironpath.app.WORK_CHANGED"),
             ContextCompat.RECEIVER_NOT_EXPORTED);
     }
+    /** debug.app: phone app visibility, while debug logging is on. */
+    @Override protected void handleOnResume() { super.handleOnResume(); traceApp("resume"); }
+    @Override protected void handleOnPause() { traceApp("pause"); super.handleOnPause(); }
+    private void traceApp(String event) {
+        Context app = getContext().getApplicationContext();
+        getBridge().execute(() -> {
+            try { Diagnostics.debug(app, "debug.app", new JSONObject().put("event", event)); }
+            catch (Exception ignored) { /* diagnostics only */ }
+        });
+    }
     @Override protected void handleOnDestroy() {
         if (workChanged != null) try { getContext().unregisterReceiver(workChanged); } catch (IllegalArgumentException ignored) { /* already gone */ }
         workChanged = null;
@@ -100,7 +110,7 @@ public final class WatchLinkPlugin extends Plugin {
     @PluginMethod public void diagnostics(PluginCall call) {
         getBridge().execute(() -> {
             try {
-                int limit = Math.max(1, Math.min(1000, call.getInt("limit", 500)));
+                int limit = Math.max(1, Math.min(Diagnostics.MAX_RECENT, call.getInt("limit", 500)));
                 call.resolve(new JSObject(new JSONObject().put("events", Diagnostics.recent(getContext(), null, limit))
                     .put("summary", Diagnostics.summary(getContext())).toString()));
             } catch (Exception error) { call.reject(error.getMessage()); }
@@ -116,6 +126,21 @@ public final class WatchLinkPlugin extends Plugin {
                     .put("sessionId", call.getData().opt("sessionId")).put("timerId", call.getData().opt("timerId")));
                 call.resolve();
             } catch (Exception error) { call.reject(error.getMessage()); }
+        });
+    }
+    /**
+     * Settings → Debug logging: verbose events and the longer retention on this phone, then the same flag to
+     * the watch (diagConfig, re-sent on every watch hello). Resolves once the phone flag is saved.
+     */
+    @PluginMethod public void setDebugLogging(PluginCall call) {
+        Boolean enabled = call.getBoolean("enabled");
+        if (enabled == null) { call.reject("Missing enabled"); return; }
+        Context app = getContext().getApplicationContext();
+        getBridge().execute(() -> {
+            Diagnostics.setDebug(app, enabled, "settings");
+            call.resolve();
+            // The capability query can take seconds; keep it off the shared plugin thread.
+            new Thread(() -> WorkClient.sendDiagConfig(app, null), "ironpath-diag-config").start();
         });
     }
     @PluginMethod public void requestWatchDiagnostics(PluginCall call) {

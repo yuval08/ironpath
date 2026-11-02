@@ -30,6 +30,14 @@ public final class WorkStore implements AutoCloseable {
     private final Helper helper;
     /** Tests pin the clock; production reads the device clocks. */
     Clock fixedClock;
+    /**
+     * Set by {@link #receive} when the packet was a re-delivery that changed nothing, so the listener
+     * skips its change broadcast (each broadcast costs the phone a JS reconcile).
+     */
+    boolean duplicate;
+    /** Resend backoff (§ outbox): first retry after 2 s, doubling to 60 s; 1 s after a reconnect. */
+    static final long RESEND_BASE_MS = 2000, RESEND_MAX_MS = 60_000, RESEND_RECONNECT_MS = 1000;
+    static final int MAX_SENT_PER_FLUSH = 16;
 
     /**
      * One open database per file per process. The listener service, the plugins and the watch UI all share
@@ -205,27 +213,51 @@ public final class WorkStore implements AutoCloseable {
             return timer;
         });
     }
-    /** After RestRuntime.arm(): tell the phone whether the wrist alert for this revision is armed. */
-    public void reportArmed(String timerId, long localRev, boolean armed, String reason, boolean exact) throws Exception {
-        write(db -> {
+    /**
+     * After RestRuntime.arm(): tell the phone whether the wrist alert for the timer's authoritative revision
+     * is armed. Idempotent: a restArmed is queued only when its wire body differs from the last one queued,
+     * so re-arms never mint duplicates, while a new revision (phone confirmed a watch start or adjust) or a
+     * consumed pending op always produces a fresh report. Returns whether a packet was queued.
+     */
+    public boolean reportArmed(String timerId, long localRev, boolean armed, String reason, boolean exact) throws Exception {
+        return write(db -> {
             JSONObject timer = rest();
-            if (timer == null || !timer.getString("id").equals(timerId) || timer.optLong("localRev", timer.optLong("revision")) != localRev) return null;
-            set(db, "restArmedLocal", new JSONObject().put("timerId", timerId).put("localRev", localRev).put("armed", armed)
-                .put("reason", reason == null ? "ok" : reason).put("exact", exact).toString());
-            Diagnostics.record(context, "rest.armed", new JSONObject().put("timerId", timerId)
-                .put("revision", timer.opt("revision") instanceof Number ? timer.get("revision") : JSONObject.NULL)
-                .put("data", new JSONObject().put("armed", armed).put("reason", reason).put("exact", exact)));
-            String peer = value(db, "watchPeer");
-            if (!sharedTimer(timer) || peer == null || !(timer.opt("revision") instanceof Number)) return null;
-            boolean pendingOps = countState(db, "out", "restOp", null) > 0;
-            String wireReason = pendingOps ? "pendingOps" : reason == null ? "ok" : reason;
-            if (!java.util.Arrays.asList("ok", "notificationsOff", "channelOff", "exactDenied", "serviceFailed", "pendingOps").contains(wireReason))
-                wireReason = "serviceFailed";
-            JSONObject body = new JSONObject().put("deviceId", device(db)).put("timerId", timerId).put("revision", timer.getLong("revision"))
-                .put("armed", armed && !pendingOps).put("reason", wireReason).put("exact", exact);
-            replace(db, peer, new WorkProtocol(2, UUID.randomUUID().toString(), "restArmed", body), null);
-            return null;
+            if (timer == null || !timer.getString("id").equals(timerId) || timer.optLong("localRev", timer.optLong("revision")) != localRev) return false;
+            JSONObject local = new JSONObject().put("timerId", timerId).put("localRev", localRev).put("armed", armed)
+                .put("reason", reason == null ? "ok" : reason).put("exact", exact);
+            boolean localChanged = !local.toString().equals(value(db, "restArmedLocal"));
+            set(db, "restArmedLocal", local.toString());
+            String peer = value(db, "watchPeer"), skip = null;
+            JSONObject body = null;
+            if (!sharedTimer(timer) || peer == null) skip = "local";
+            else if (!(timer.opt("revision") instanceof Number)) skip = "noRevision"; // the phone has not confirmed this rest yet
+            else {
+                boolean pendingOps = liveRestOps(db) > 0;
+                String wireReason = pendingOps ? "pendingOps" : reason == null ? "ok" : reason;
+                if (!java.util.Arrays.asList("ok", "notificationsOff", "channelOff", "exactDenied", "serviceFailed", "pendingOps").contains(wireReason))
+                    wireReason = "serviceFailed";
+                body = new JSONObject().put("deviceId", device(db)).put("timerId", timerId).put("revision", timer.getLong("revision"))
+                    .put("armed", armed && !pendingOps).put("reason", wireReason).put("exact", exact);
+                if (body.toString().equals(value(db, "restArmedReported"))) { skip = "unchanged"; body = null; }
+            }
+            if (body != null) {
+                replace(db, peer, new WorkProtocol(2, UUID.randomUUID().toString(), "restArmed", body), null);
+                set(db, "restArmedReported", body.toString());
+            }
+            if (body != null || localChanged)
+                Diagnostics.record(context, "rest.armed", new JSONObject().put("timerId", timerId)
+                    .put("revision", timer.opt("revision") instanceof Number ? timer.get("revision") : JSONObject.NULL)
+                    .put("data", new JSONObject().put("armed", armed).put("reason", reason).put("exact", exact).put("localRev", localRev)
+                        .put("sent", body != null).put("wireArmed", body == null ? JSONObject.NULL : body.get("armed"))
+                        .put("wireReason", body == null ? JSONObject.NULL : body.get("reason")).put("skip", skip == null ? JSONObject.NULL : skip)));
+            return body != null;
         });
+    }
+    /** Watch rest ops the phone may still apply (a rejected op never will). */
+    private static int liveRestOps(SQLiteDatabase db) {
+        try (Cursor c = db.rawQuery("SELECT COUNT(*) FROM packets WHERE direction='out' AND type='restOp' AND state!='rejected'", null)) {
+            c.moveToFirst(); return c.getInt(0);
+        }
     }
     public void recordFeedback(String timerId, boolean felt) {
         try { Diagnostics.record(context, "rest.feedback", new JSONObject().put("timerId", timerId).put("data", new JSONObject().put("felt", felt))); }
@@ -634,6 +666,7 @@ public final class WorkStore implements AutoCloseable {
 
     // ---- receive ----
     public WorkProtocol receive(String peer, WorkProtocol packet, boolean watch) throws Exception {
+        duplicate = false;
         if (packet.version == 2) return receiveV2(peer, packet, watch);
         SQLiteDatabase db = getWritableDatabase(); db.beginTransaction();
         try {
@@ -758,7 +791,7 @@ public final class WorkStore implements AutoCloseable {
     }
     private WorkProtocol receiveAck(SQLiteDatabase db, String peer, WorkProtocol packet) throws Exception {
         String type = packet.body.getString("type");
-        if (!peerMatches(db, "out", type, packet.id, peer)) return null;
+        if (!peerMatches(db, "out", type, packet.id, peer)) { duplicate = true; return null; } // already settled
         if (type.equals("snapshot")) set(db, "confirmation", packet.json().toString());
         if (type.equals("control")) set(db, "controlConfirmation", packet.json().toString());
         if (packet.body.getString("state").equals("received")) {
@@ -782,6 +815,7 @@ public final class WorkStore implements AutoCloseable {
                     delete(db, "compat"); // a new hello can change compatibility: refresh on the next read
                     Diagnostics.record(context, "sync.hello", new JSONObject().put("data", new JSONObject().put("peerProtocols", packet.body.getJSONArray("protocols"))
                         .put("peerVersion", packet.body.getString("versionName")).put("sharedMode", sharedHello(packet.body))));
+                    resetResend(db); // the peer (re)started: pending work goes out on the next flush
                     if (watch) queueStatus(db);
                     return null;
                 case "snapshot": if (watch) return receiveSnapshotV2(db, peer, packet); break;
@@ -789,13 +823,23 @@ public final class WorkStore implements AutoCloseable {
                 case "result": if (watch) return receiveResultV2(db, peer, packet); break;
                 case "mutation":
                     if (watch) break;
+                    // Logged sets stay unacknowledged (and retried with backoff) until a handoff exists: never dropped.
                     if (value(db, "published") == null || !peer.equals(value(db, "phonePeer"))) throw new IllegalArgumentException("No handoff to this watch");
+                    if (existing(db, "in", "mutation", packet.id) != null) {
+                        noteRepeat(db, "sync.duplicate", packet);
+                        duplicate = true;
+                    }
                     put(db, "in", peer, packet, "pending");
                     return packet.acknowledgement("received", "ok", "");
                 case "status":
                     if (watch) break;
-                    if (!peer.equals(value(db, "phonePeer"))) throw new IllegalArgumentException("Unknown watch");
+                    if (!peer.equals(value(db, "phonePeer"))) return rejectStalePeer(db, packet);
+                    JSONObject previous = object(db, "watchStatus");
+                    if (packet.id.equals(value(db, "watchStatusId"))) noteRepeat(db, "sync.duplicate", packet);
+                    // Unchanged counts (only the measurement time differs) need no JS reconcile.
+                    duplicate = previous != null && sameStatus(previous.getJSONObject("status"), packet.body);
                     set(db, "watchStatus", new JSONObject().put("status", packet.body).put("receivedAtWall", now().wall).put("peer", peer).toString());
+                    set(db, "watchStatusId", packet.id);
                     return packet.acknowledgement("received", "ok", "");
                 default: break;
             }
@@ -838,6 +882,14 @@ public final class WorkStore implements AutoCloseable {
             return reject(packet, "pending", "Sync pending watch actions before switching workouts.");
         if (same && body.getLong("revision") < previous.getLong("revision"))
             return reject(packet, "stale", "Snapshot is older than the saved workout.");
+        if (same && packet.id.equals(value(db, "snapshotId")) && peer.equals(value(db, "watchPeer"))
+            && body.toString().equals(value(db, "baseSnapshot"))) {
+            // Re-delivery of the applied snapshot: ack again, but never re-anchor the elapsed clock,
+            // re-project or mint a new status (each of those fed the resend storm).
+            noteRepeat(db, "sync.duplicate", packet);
+            duplicate = true;
+            return packet.acknowledgement("received", "ok", "");
+        }
         delete(db, "control");
         acceptSnapshot(db, peer, packet, previous, same);
         set(db, "mode", "shared");
@@ -1082,7 +1134,21 @@ public final class WorkStore implements AutoCloseable {
     private void queueStatus(SQLiteDatabase db) throws Exception {
         String peer = value(db, "watchPeer");
         if (peer == null || !shared(db)) return;
-        replace(db, peer, new WorkProtocol(2, UUID.randomUUID().toString(), "status", status(db)), null);
+        JSONObject body = status(db);
+        // An identical status still awaiting its ACK keeps its ID (and its resend backoff).
+        try (Cursor c = db.rawQuery("SELECT data, peer FROM packets WHERE direction='out' AND type='status' AND state='pending'", null)) {
+            if (c.moveToFirst() && c.getString(1).equals(peer) && sameStatus(new JSONObject(c.getString(0)).getJSONObject("body"), body)) return;
+        }
+        replace(db, peer, new WorkProtocol(2, UUID.randomUUID().toString(), "status", body), null);
+    }
+    /**
+     * Two status bodies with the same counts: they differ only in when they were measured (and in the
+     * diagnostics cursor, which every recorded event moves and no phone logic reads).
+     */
+    static boolean sameStatus(JSONObject a, JSONObject b) throws Exception {
+        JSONObject x = new JSONObject(a.toString()), y = new JSONObject(b.toString());
+        for (String key : new String[]{"measuredAtWall", "diagnosticsLastSeq"}) { x.remove(key); y.remove(key); }
+        return x.toString().equals(y.toString());
     }
     JSONObject status(SQLiteDatabase db) throws Exception {
         JSONObject snapshot = savedSnapshot(db);
@@ -1161,10 +1227,84 @@ public final class WorkStore implements AutoCloseable {
             timer.put("remainingMs", sameBoot && meta.getBoolean("running") ? Math.max(0, meta.getLong("endsElapsed") - clock.elapsed) : 0);
         }
     }
+    /**
+     * Pending rows due for (re)sending now (at most 16), marked as sent. A new row goes out at once, then
+     * again after 2 s, 4 s … up to 60 s until its ACK settles it, so inbound traffic and polls no longer
+     * resend the whole outbox at round-trip rate. {@link #resetResend} (reconnect, peer hello) makes every
+     * row due again 1 s after its last send. Returns {rows, retries, throttled}.
+     */
+    public JSONObject dueOutgoing(Clock clock) throws Exception {
+        return write(db -> {
+            JSONObject sent = object(db, "outboxSent"), next = new JSONObject();
+            if (sent == null) sent = new JSONObject();
+            JSONArray rows = new JSONArray();
+            int retries = 0, throttled = 0;
+            try (Cursor c = db.rawQuery("SELECT peer,data,meta,type,id FROM packets WHERE direction='out' AND state='pending' ORDER BY rowid", null)) {
+                while (c.moveToNext()) {
+                    String key = c.getString(3) + ":" + c.getString(4);
+                    JSONObject last = sent.optJSONObject(key);
+                    if (rows.length() >= MAX_SENT_PER_FLUSH || !resendDue(last, clock)) {
+                        if (last != null) { next.put(key, last); throttled++; }
+                        continue;
+                    }
+                    JSONObject packet = new JSONObject(c.getString(1));
+                    if (!c.isNull(2)) fresh(packet, new JSONObject(c.getString(2)), clock);
+                    rows.put(new JSONObject().put("peer", c.getString(0)).put("packet", packet));
+                    if (last != null) retries++;
+                    next.put(key, new JSONObject().put("at", clock.elapsed).put("boot", clock.boot).put("n", last == null ? 1 : last.optInt("n") + 1));
+                }
+            }
+            // Settled rows drop out of the map; nothing is written when nothing changed.
+            if (!next.toString().equals(sent.toString())) set(db, "outboxSent", next.toString());
+            return new JSONObject().put("rows", rows).put("retries", retries).put("throttled", throttled);
+        });
+    }
+    public JSONObject dueOutgoing() throws Exception { return dueOutgoing(now()); }
+    static boolean resendDue(JSONObject last, Clock clock) {
+        if (last == null || last.optInt("boot", -1) != clock.boot) return true;
+        long since = clock.elapsed - last.optLong("at"), n = last.optLong("n");
+        long wait = n <= 0 ? RESEND_RECONNECT_MS : Math.min(RESEND_MAX_MS, RESEND_BASE_MS << Math.min(n - 1, 10));
+        return since < 0 || since >= wait;
+    }
+    /** The link came back (or the peer restarted): pending rows are due again 1 s after their last send. */
+    void resetResend(SQLiteDatabase db) throws Exception {
+        JSONObject sent = object(db, "outboxSent");
+        if (sent == null || sent.length() == 0) return;
+        for (var keys = sent.keys(); keys.hasNext();) sent.getJSONObject(keys.next()).put("n", 0);
+        set(db, "outboxSent", sent.toString());
+    }
+    /**
+     * Counts repeats of one packet and records {@code diagType} only on its 1st, 10th, 100th … copy, so a
+     * resend storm cannot push real history out of the 500-event log. Keeps the 16 newest keys.
+     */
+    void noteRepeat(SQLiteDatabase db, String diagType, WorkProtocol packet) {
+        try {
+            String key = diagType + ":" + packet.type + ":" + packet.id;
+            JSONObject counts = object(db, "repeats"), next = new JSONObject();
+            if (counts == null) counts = new JSONObject();
+            long n = counts.optLong(key) + 1;
+            counts.remove(key);
+            int skip = Math.max(0, counts.length() - 15);
+            for (var keys = counts.keys(); keys.hasNext();) { String k = keys.next(); if (skip-- > 0) continue; next.put(k, counts.get(k)); }
+            set(db, "repeats", next.put(key, n).toString());
+            for (long mark = 1; mark <= n; mark *= 10) if (mark == n)
+                Diagnostics.record(context, diagType, new JSONObject().put("data", new JSONObject().put("type", packet.type).put("count", n)));
+        } catch (Exception error) { Log.d("IronpathWork", "Repeat count unavailable", error); }
+    }
+    /**
+     * A packet from a peer this device has no handoff with: a terminal 'stale' rejection (an existing ACK
+     * code every peer version accepts), so the sender stops resending it instead of retrying forever.
+     */
+    WorkProtocol rejectStalePeer(SQLiteDatabase db, WorkProtocol packet) throws Exception {
+        noteRepeat(db, "sync.stalePeer", packet);
+        return packet.acknowledgement("rejected", "stale", "Unknown peer. Send the workout from the phone again.");
+    }
     /** Re-sends v1 commands and v2 mutations that were only acknowledged as natively received. */
     public void retryReceivedCommands() {
         ContentValues row = new ContentValues(); row.put("state", "pending");
-        getWritableDatabase().update("packets", row, "direction='out' AND type IN ('command','mutation') AND state='received'", null);
+        SQLiteDatabase db = getWritableDatabase();
+        db.update("packets", row, "direction='out' AND type IN ('command','mutation') AND state='received'", null);
+        try { resetResend(db); } catch (Exception error) { Log.d("IronpathWork", "Resend backoff unchanged", error); }
     }
     public JSONObject inspect() throws Exception { return inspect(now()); }
     /** v1 keys (phone bridge + legacy watch) plus the §6.3 watch view. */

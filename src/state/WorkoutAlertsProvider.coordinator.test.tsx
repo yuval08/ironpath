@@ -32,7 +32,10 @@ vi.mock('@/watch/restCoordinator', () => ({
   restCoordinatorSupported: () => true,
   RestCoordinator: mocks.plugin,
 }));
-vi.mock('@/watch/diagnostics', () => ({ recordJsDiagnostic: vi.fn() }));
+vi.mock('@/watch/diagnostics', () => ({
+  recordJsDiagnostic: vi.fn(),
+  recordDebugDiagnostic: vi.fn().mockResolvedValue(undefined),
+}));
 vi.mock('@/utils/nativeRestNotifications', () => ({
   nativeRestNotificationsSupported: () => true,
   scheduleNativeRestAlert: vi.fn().mockResolvedValue(true),

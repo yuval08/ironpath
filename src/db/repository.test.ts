@@ -21,6 +21,8 @@ import {
   projectedDate,
   recordPR,
   saveSession,
+  saveSessionElapsed,
+  startOrResumeSession,
   updateSettings,
   setActivePlan,
   syncPlansWithPrograms,
@@ -783,5 +785,61 @@ describe('program updates reaching stored plans', () => {
     const before = (await getPlanById(legacy.id))!;
     await syncPlansWithPrograms();
     expect((await getPlanById(legacy.id))!.weeks).toEqual(before.weeks);
+  });
+});
+
+describe('startOrResumeSession', () => {
+  beforeEach(reset);
+
+  it('resumes the unfinished session for the same day instead of starting a second one', async () => {
+    const { plan } = await ensureSeeded();
+    const day = currentDay(plan)!;
+    // A double tap: both calls race, and only one row may be created.
+    const [a, b] = await Promise.all([
+      startOrResumeSession(plan, day),
+      startOrResumeSession(plan, day),
+    ]);
+    expect(a.session.id).toBe(b.session.id);
+    expect([a.resumed, b.resumed].sort()).toEqual([false, true]);
+    const again = await startOrResumeSession(plan, day);
+    expect(again).toMatchObject({ resumed: true, session: { id: a.session.id } });
+    expect(await db.sessions.where('status').equals('inProgress').count()).toBe(1);
+  });
+
+  it('starts a new session after the day was completed, or for another day', async () => {
+    const { plan } = await ensureSeeded();
+    const day = plan.weeks[0]!.days[0]!;
+    const other = plan.weeks[0]!.days[1]!;
+    const first = (await startOrResumeSession(plan, day)).session;
+    // Another day's unfinished session is left alone; this one is new.
+    const second = await startOrResumeSession(plan, other);
+    expect(second.resumed).toBe(false);
+    expect(second.session.id).not.toBe(first.id);
+    await completeSession(first);
+    const repeat = await startOrResumeSession(plan, day);
+    expect(repeat.resumed).toBe(false);
+    expect(repeat.session.id).not.toBe(first.id);
+  });
+});
+
+describe('saveSessionElapsed', () => {
+  beforeEach(reset);
+
+  it('stores the stopwatch state with its save time and never lowers elapsed', async () => {
+    const { plan } = await ensureSeeded();
+    const session = await createSession(plan, currentDay(plan)!);
+    vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    await saveSessionElapsed(session.id, 90.6, false);
+    expect(await db.sessions.get(session.id)).toMatchObject({
+      elapsedSeconds: 90,
+      elapsedSavedAt: 1_000_000,
+      timerPaused: true,
+    });
+    await saveSessionElapsed(session.id, 30, true);
+    expect(await db.sessions.get(session.id)).toMatchObject({
+      elapsedSeconds: 90,
+      timerPaused: false,
+    });
+    vi.restoreAllMocks();
   });
 });

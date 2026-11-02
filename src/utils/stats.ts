@@ -334,6 +334,32 @@ export function formatDuration(totalSeconds: number): string {
   return h > 0 ? `${h}:${pad(m)}:${pad(sec)}` : `${m}:${pad(sec)}`;
 }
 
+/** Longest unseen gap a running stopwatch adds on reopen; beyond it the workout was left open. */
+export const MAX_UNSEEN_ELAPSED_SECONDS = 2 * 3600;
+
+/**
+ * Elapsed seconds to reopen a workout with. A running timer keeps counting while the
+ * app was killed (from the wall time of its last save); a paused one does not.
+ */
+export function resumedElapsed(
+  session: Pick<
+    WorkoutSession,
+    'elapsedSeconds' | 'elapsedSavedAt' | 'timerPaused' | 'warmUpCompletedAt' | 'status'
+  >,
+  now = Date.now(),
+): number {
+  const savedAt = session.elapsedSavedAt;
+  if (
+    session.status !== 'inProgress' ||
+    session.timerPaused ||
+    !savedAt ||
+    !session.warmUpCompletedAt
+  )
+    return session.elapsedSeconds;
+  const unseen = Math.floor((now - savedAt) / 1000);
+  return session.elapsedSeconds + Math.min(Math.max(0, unseen), MAX_UNSEEN_ELAPSED_SECONDS);
+}
+
 export function kgToLb(kg: number): number {
   return round1(kg * 2.2046226218);
 }

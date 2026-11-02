@@ -117,7 +117,12 @@ graph TD
   off and the watch not armed). With the destination on the watch, the phone skips
   its in-app beep and vibration.
 - Rest alert scheduling, delivery delay and suppression are recorded in watch sync
-  diagnostics (**Settings → Watch sync diagnostics → Export diagnostics**).
+  diagnostics (**Settings → Watch sync diagnostics → Export diagnostics**). With
+  **Debug logging (phone + watch)** on, every alarm set, cancelled and fired on
+  either device is recorded too (`debug.alarm`), and the history grows to 5000
+  events / 30 days per device.
+- With auto-send (phone 1.0.8 / watch 0.6.0) the workout reaches the watch without
+  a tap, so the wrist alert applies from the first rest.
 
 iOS, the browser/PWA, and Android builds without the native coordinator keep the
 JavaScript timer with local notifications described above. **Test rest

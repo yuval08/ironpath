@@ -8,6 +8,7 @@ import { withSessionIdentity } from '@/utils/sessionIdentity';
 import { applySessionPatch } from '@/watch/mutations';
 import type { SessionPatch } from '@/watch/mutations';
 import { newReview, putReview, reviewFields } from '@/watch/reviews';
+import { recordJsDiagnostic } from '@/watch/diagnostics';
 // Single source of truth lives in @/utils/stats (pure, tested there). Re-exported
 // here because spec §8 has the screens import it alongside the plan API; the
 // dependency only runs repository -> stats, so there is no cycle.
@@ -71,6 +72,8 @@ function defaultSettings(): UserSettings {
     autoCollapseCompleted: true,
     activePlanId: null,
     bandLabels: DEFAULT_BAND_LABELS,
+    autoSendToWatch: true,
+    debugLogging: true,
   }) as UserSettings;
 }
 
@@ -563,6 +566,36 @@ export async function createSession(
   return session;
 }
 
+/**
+ * Resumes the unfinished session for this plan day, or starts one. The lookup and the
+ * create share one transaction, so a double tap or a second Start path cannot leave
+ * two in-progress rows for the same day. Another day's unfinished session is left alone.
+ */
+export async function startOrResumeSession(
+  plan: WorkoutPlan,
+  day: WorkoutDay,
+  weightOverrides: Record<string, number> = {},
+  /** Which Start button asked, for the diagnostics log. */
+  source = '',
+): Promise<{ session: WorkoutSession; resumed: boolean }> {
+  const result = await db.transaction('rw', db.sessions, async () => {
+    const existing = (await db.sessions.where('dayId').equals(day.id).toArray())
+      .filter((s) => s.planId === plan.id && s.status === 'inProgress')
+      .sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0];
+    if (existing) return { session: migrateAll([existing])[0]!, resumed: true };
+    return { session: await createSession(plan, day, weightOverrides), resumed: false };
+  });
+  if (result.resumed)
+    void recordJsDiagnostic('js.session.duplicatePrevented', {
+      sessionId: result.session.id,
+      data: { source, dayId: day.id },
+    });
+  return result;
+}
+
+/** Thrown when a session's syncRevision moved between reading it and saving it. */
+export class SessionChangedError extends Error {}
+
 export async function saveSession(session: WorkoutSession): Promise<WorkoutSession | undefined> {
   return db.transaction('rw', db.sessions, async () => {
     const stored = await db.sessions.get(session.id);
@@ -570,7 +603,7 @@ export async function saveSession(session: WorkoutSession): Promise<WorkoutSessi
     // another tab already completed, nor resurrect one that was deleted.
     if (!stored || (stored.status !== 'inProgress' && session.status !== stored.status)) return;
     if ((stored.syncRevision ?? 0) !== (session.syncRevision ?? 0)) {
-      throw new Error(
+      throw new SessionChangedError(
         'This workout changed on another screen or device. Review the latest values and retry.',
       );
     }
@@ -650,12 +683,24 @@ export async function getSession(id: string): Promise<WorkoutSession | undefined
   return row ? withSessionIdentity(migrateAll([row])[0]!) : undefined;
 }
 
-export async function saveSessionElapsed(id: string, seconds: number): Promise<void> {
+/**
+ * Saves the stopwatch with the wall time it was read at and whether it was running,
+ * so a reopened workout keeps counting across an app kill and a pause stays paused.
+ */
+export async function saveSessionElapsed(
+  id: string,
+  seconds: number,
+  running = true,
+): Promise<void> {
   if (!Number.isFinite(seconds) || seconds < 0) return;
   await db.transaction('rw', db.sessions, async () => {
     const row = await db.sessions.get(id);
-    if (row?.status === 'inProgress' && seconds > row.elapsedSeconds)
-      await db.sessions.update(id, { elapsedSeconds: seconds });
+    if (row?.status !== 'inProgress') return;
+    await db.sessions.update(id, {
+      elapsedSeconds: Math.max(row.elapsedSeconds, Math.floor(seconds)),
+      elapsedSavedAt: Date.now(),
+      timerPaused: !running,
+    });
   });
 }
 

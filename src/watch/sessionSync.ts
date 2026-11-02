@@ -1,5 +1,6 @@
 import { db, nowIso } from '@/db/db';
 import { withSessionIdentity } from '@/utils/sessionIdentity';
+import { resumedElapsed } from '@/utils/stats';
 import { migrateRecord } from '@/db/migrations';
 import { prescriptionGroups } from '@/utils/workoutExecution';
 import { EXERCISES, exerciseName } from '@/data/exercises';
@@ -222,7 +223,7 @@ export async function createWatchSnapshot(sessionId: string): Promise<WatchSnaps
 export interface SnapshotV2Options {
   freeze?: WatchSnapshotV2['freeze'];
   phone: WatchSnapshotV2['phone'];
-  /** Phone stopwatch running at capture; defaults to "warm-up done". */
+  /** Phone stopwatch running at capture; defaults to the saved stopwatch state. */
   elapsedRunning?: boolean;
 }
 
@@ -243,6 +244,7 @@ export async function createWatchSnapshotV2(
     const { session, day, settings, epoch, sequences, controlRevision } =
       await snapshotSource(sessionId);
     const reviews = (await openReviews(sessionId)).slice(0, 50);
+    const capturedAtWall = Date.now();
     const parsed = watchSnapshotV2Schema.safeParse({
       protocolVersion: 2,
       epoch,
@@ -251,9 +253,10 @@ export async function createWatchSnapshotV2(
       controlRevision,
       title: day.title,
       status: 'inProgress',
-      elapsedSeconds: session.elapsedSeconds,
-      elapsedRunning: options.elapsedRunning ?? true,
-      capturedAtWall: Date.now(),
+      // Counted on from the phone's last stopwatch save, so both screens agree.
+      elapsedSeconds: resumedElapsed(session, capturedAtWall),
+      elapsedRunning: options.elapsedRunning ?? !session.timerPaused,
+      capturedAtWall,
       vibrate: settings?.vibrateOnRestEnd ?? true,
       sequences,
       freeze: options.freeze ?? null,
