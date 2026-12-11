@@ -27,10 +27,11 @@ data class Editor(val setId: String, val json: String) {
     }
 
     fun value(field: Field, prefill: Map<Field, Double?>): Double? = if (field in touched) draft[field] else prefill[field]
-    fun values(step: Step, prefill: Map<Field, Double?>) = step.fields.associateWith { value(it, prefill) }
+    fun values(step: Step, prefill: Map<Field, Double?>, fields: List<Field> = step.fields) = fields.associateWith { value(it, prefill) }
 
     /** True when any shown value differs from the stored set (enables "Update set"). */
-    fun dirty(step: Step, prefill: Map<Field, Double?>) = step.fields.any { !same(value(it, prefill), base[it]) }
+    fun dirty(step: Step, prefill: Map<Field, Double?>, fields: List<Field> = step.fields) =
+        fields.any { !same(value(it, prefill), base[it]) }
 
     fun edit(field: Field, value: Double?) = copy(json = EditorRebase.edit(obj, field.key, value).toString())
     fun rebase(actual: SetValues) = copy(json = EditorRebase.rebase(obj, actual.toJson()).toString())
@@ -41,9 +42,9 @@ data class Editor(val setId: String, val json: String) {
      * `expected`/`changes` for logSet (complete) or updateSet. Untouched fields whose pre-fill
      * differs from the stored value are marked touched first, so what is shown is what is logged.
      */
-    fun submission(step: Step, prefill: Map<Field, Double?>, complete: Boolean): Pair<JSONObject, JSONObject> {
+    fun submission(step: Step, prefill: Map<Field, Double?>, complete: Boolean, fields: List<Field> = step.fields): Pair<JSONObject, JSONObject> {
         var editor = obj
-        for (field in step.fields) if (field !in touched && !same(prefill[field], base[field]))
+        for (field in fields) if (field !in touched && !same(prefill[field], base[field]))
             editor = EditorRebase.edit(editor, field.key, prefill[field])
         return EditorRebase.expected(editor, complete) to EditorRebase.changes(editor, complete)
     }
@@ -61,3 +62,5 @@ internal fun JSONObject.numberOrNull(key: String): Double? =
 fun SetValues.toJson(): JSONObject = JSONObject().put("completed", completed)
     .put("reps", reps ?: JSONObject.NULL).put("repsLeft", repsLeft ?: JSONObject.NULL)
     .put("repsRight", repsRight ?: JSONObject.NULL).put("weight", weight ?: JSONObject.NULL)
+    .put("durationLeft", durationLeft ?: JSONObject.NULL).put("durationRight", durationRight ?: JSONObject.NULL)
+    .put("dropReps", dropReps ?: JSONObject.NULL).put("dropWeight", dropWeight ?: JSONObject.NULL)

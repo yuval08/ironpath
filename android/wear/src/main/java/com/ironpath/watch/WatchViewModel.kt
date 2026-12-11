@@ -13,6 +13,10 @@ import com.ironpath.watch.state.Prefill
 import com.ironpath.watch.state.Step
 import com.ironpath.watch.state.WatchSnapshot
 import com.ironpath.watch.state.WatchUiState
+import com.ironpath.watch.state.WalkSession
+import com.ironpath.watch.walk.HeartRatePermission
+import com.ironpath.watch.walk.IntervalWalkService
+import com.ironpath.watch.walk.WalkStore
 import com.ironpath.wearlink.Clock
 import com.ironpath.wearlink.Diagnostics
 import com.ironpath.wearlink.LinkClient
@@ -80,6 +84,8 @@ class WatchViewModel(app: Application) : AndroidViewModel(app) {
                     RestRuntime.read(context, recover = first)
                 }
                 if (!_state.value.busy && before == generation) applySnapshot(snapshot)
+                val walk = withContext(Dispatchers.IO) { WalkStore.load(context) }
+                _state.update { it.copy(walk = walk) }
                 _state.update { it.copy(notificationsOn = NotificationManagerCompat.from(context).areNotificationsEnabled(),
                     preciseOn = RestRuntime.precise(context)) }
                 if (first && snapshot.runningRest != null) startRuntime()
@@ -180,6 +186,85 @@ class WatchViewModel(app: Application) : AndroidViewModel(app) {
             }
         })
     }
+
+    /** Drop segment of a completed working set: logs drop reps/weight and starts the set's rest. */
+    fun submitDrop() {
+        val step = _state.value.currentStep ?: return
+        if (!step.dropPending) return
+        val editor = editorFor(step)
+        if (editor.stale.keys.any { it in Prefill.DROP_FIELDS }) {
+            _events.tryEmit(UiEvent.Reject); _events.tryEmit(UiEvent.Adjust(editor.stale.keys.first { it in Prefill.DROP_FIELDS })); return
+        }
+        val prefill = Prefill.dropValues(step, _state.value.snapshot.steps)
+        val (expected, changes) = editor.submission(step, prefill, complete = false, fields = Prefill.DROP_FIELDS)
+        action(work = { store ->
+            val clock = Clock.now(context)
+            store.logDrop(step.setId, expected, changes, clock.elapsed, clock.wall, clock.boot)
+        }, after = { snapshot ->
+            val now = SystemClock.elapsedRealtime()
+            _state.update { s ->
+                s.copy(editor = null, selectedSetId = null, peekDuringRest = false,
+                    undoPillUntil = if (snapshot.canUndo) now + UNDO_MS else s.undoPillUntil)
+            }
+        })
+    }
+
+    // ---- Interval walk (protocol 3) ----------------------------------------------------------
+
+    /** Starts the walk timeline now; heart rate follows when the sensor permission allows it. */
+    fun startWalk(step: Step) {
+        val workout = _state.value.snapshot.workout ?: return
+        val plan = step.intervals ?: return
+        if (demo != null) { _events.tryEmit(UiEvent.Confirm); return }
+        viewModelScope.launch {
+            val walk = withContext(Dispatchers.IO) {
+                val clock = Clock.now(context)
+                WalkSession(workout.sessionId, step.setId, step.name, plan, clock.elapsed, clock.wall, clock.boot,
+                    sensor = if (HeartRatePermission.granted(context)) "ok" else "denied").also {
+                    WalkStore.save(context, it)
+                    IntervalWalkService.start(context)
+                }
+            }
+            _state.update { it.copy(walk = walk) }
+            _events.tryEmit(UiEvent.Confirm)
+        }
+    }
+    fun pauseWalk() = walkAction(IntervalWalkService.ACTION_PAUSE) { it.pause(SystemClock.elapsedRealtime()) }
+    fun resumeWalk() = walkAction(IntervalWalkService.ACTION_RESUME) { it.resume(SystemClock.elapsedRealtime()) }
+    fun finishWalk() = walkAction(IntervalWalkService.ACTION_FINISH) { it }
+
+    /** Retries logging a walk that ended while the store refused it (e.g. the phone was finishing). */
+    fun saveWalk() {
+        val walk = _state.value.walk?.takeIf { it.ended } ?: return
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) { IntervalWalkService.save(context, walk) }
+            _events.tryEmit(if (ok) UiEvent.Confirm else UiEvent.Reject)
+            if (ok) { _state.update { it.copy(walk = null) }; refresh() }
+            else _state.update { it.copy(saveFailed = true) }
+        }
+    }
+    /** Drops an ended walk that can no longer be saved (its workout is gone). */
+    fun discardWalk() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { WalkStore.clear(context) }
+            _state.update { it.copy(walk = null) }
+        }
+    }
+
+    private fun walkAction(action: String, local: (WalkSession) -> WalkSession) {
+        if (demo != null) { _events.tryEmit(UiEvent.Confirm); return }
+        viewModelScope.launch {
+            val walk = withContext(Dispatchers.IO) {
+                WalkStore.update(context, local).also { IntervalWalkService.start(context, action) }
+            }
+            _state.update { it.copy(walk = walk) }
+            _events.tryEmit(UiEvent.Confirm)
+        }
+    }
+
+    var heartRateAsked: Boolean
+        get() = prefs.heartRateAsked
+        set(value) { prefs.heartRateAsked = value }
 
     /** Unsupported step "Next": local selection only, moves to the next supported incomplete step. */
     fun skipUnsupported() {

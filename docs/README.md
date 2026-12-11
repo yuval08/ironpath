@@ -15,9 +15,21 @@ the YouTube-link policy — these files cover the _why_, the _state_, and the _d
 
 ## Status at last update
 
-- **146 unit tests + 10 end-to-end tests passing**; ESLint, Prettier and `tsc -b` clean.
-- Deployed to the owner's tailnet, installed as a PWA on a Samsung S22.
-- No real training sessions logged yet — destructive resets are still cheap.
+- **Phone 1.2.0 / watch 0.7.0 — Phase 4 (Core Specialization & Athletic Conditioning)
+  implemented.** The built-in `core-specialization-9wk` program starts Mon 14 Dec 2026.
+  See [release 1.2.0](releases/1.2.0.md) and the spec in
+  [`../plan/phase4-core-specialization.md`](../plan/phase4-core-specialization.md).
+- Status at the end of Phase 4: all 814 unit tests in 58 files pass, and 22 of the 23
+  end-to-end tests pass, including the new [`e2e/phase4.spec.ts`](../e2e/phase4.spec.ts).
+  ESLint, Prettier, `tsc` and `vite build` are clean.
+- The one end-to-end failure is `workout-alerts.spec.ts`, which checks the
+  service-worker rest notification. It also fails on the commit before Phase 4 with
+  the current headless Chromium, so it predates this work.
+- Wear OS and wear-link unit tests pass, and both the phone and watch debug APKs build.
+- Health Connect, the watch heart-rate sensor and interval lock-screen alerts are built
+  and tested only in automated tests; none of them has been checked on a device.
+- Installed as the Capacitor Android app plus the Galaxy Watch companion, and the PWA
+  is still served on the tailnet.
 
 ```mermaid
 graph LR
@@ -33,3 +45,4 @@ graph LR
 
 - [Supported exercise IDs](exercise-ids.md) — canonical IDs and import aliases.
 - [Release 1.0.1](releases/1.0.1.md) — strength-plan import compatibility.
+- [Release 1.2.0](releases/1.2.0.md) — Phase 4: core specialization, interval walks, body composition, watch HR, Health Connect.

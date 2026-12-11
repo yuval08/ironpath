@@ -10,7 +10,27 @@ interface FieldSpec {
 }
 
 /** Fields that echo last time's value as their placeholder. */
-const HINTED: ReadonlySet<keyof SetResult> = new Set(['weight', 'reps', 'repsLeft', 'repsRight']);
+const HINTED: ReadonlySet<keyof SetResult> = new Set([
+  'weight',
+  'reps',
+  'repsLeft',
+  'repsRight',
+  'durationLeft',
+  'durationRight',
+]);
+
+/**
+ * A per-side hold is only as long as its shorter side, so `durationSeconds` carries
+ * the minimum — every reader built before schema v8 (PRs, export, the watch) keeps
+ * working, while the two sides stay recorded on their own fields.
+ */
+function withSideDuration(set: SetResult): SetResult {
+  if (set.durationLeft === undefined && set.durationRight === undefined) return set;
+  const sides = [set.durationLeft, set.durationRight].filter(
+    (v): v is number => typeof v === 'number',
+  );
+  return { ...set, durationSeconds: sides.length ? Math.min(...sides) : null };
+}
 
 /** Accept only the hints the user can see, leaving explicit values and effort intact. */
 export function acceptSetHints(
@@ -27,7 +47,7 @@ export function acceptSetHints(
       Object.assign(next, { [key]: hint[key] });
     }
   }
-  return next;
+  return entryStyle === 'timePerSide' ? withSideDuration(next) : next;
 }
 
 /**
@@ -39,6 +59,14 @@ export function applyField(set: SetResult, key: keyof SetResult, value: number |
   const next = { ...set, [key]: value };
   if (key === 'repsLeft' && (set.repsRight == null || set.repsRight === set.repsLeft)) {
     next.repsRight = value;
+  }
+  if (key === 'durationLeft' || key === 'durationRight') {
+    if (
+      key === 'durationLeft' &&
+      (set.durationRight == null || set.durationRight === set.durationLeft)
+    )
+      next.durationRight = value;
+    return withSideDuration(next);
   }
   return next;
 }
@@ -99,10 +127,13 @@ export function fieldsFor(
       return loaded
         ? [{ key: 'durationSeconds', label: 'Seconds', placeholder: 'sec' }, weight, effortField]
         : [{ key: 'durationSeconds', label: 'Seconds', placeholder: 'sec' }, rpe, rir];
-    case 'timePerSide':
-      return loaded
-        ? [{ key: 'durationSeconds', label: 'Sec / side', placeholder: 'sec' }, weight, effortField]
-        : [{ key: 'durationSeconds', label: 'Sec / side', placeholder: 'sec' }, rpe, rir];
+    case 'timePerSide': {
+      // Left and right are timed and stored separately (schema v8); rest follows the right side.
+      const left: FieldSpec = { key: 'durationLeft', label: 'Left s', placeholder: 'L sec' };
+      const right: FieldSpec = { key: 'durationRight', label: 'Right s', placeholder: 'R sec' };
+      if (loaded) return [left, right, weight, effortField];
+      return effort === 'rir' ? [left, right, rir] : [left, right, rpe, rir];
+    }
     case 'distance':
       return loaded
         ? [{ key: 'distanceMeters', label: 'Metres', placeholder: 'm' }, weight, effortField]
@@ -135,6 +166,9 @@ export function SetRow({
   labelFull,
   muted = false,
   hint = null,
+  hintLabel = 'last time',
+  caption = null,
+  className = '',
   onChange,
   onToggle,
 }: {
@@ -155,6 +189,12 @@ export function SetRow({
   muted?: boolean;
   /** The same set from last time; its weight and reps become this row's placeholders. */
   hint?: SetResult | null;
+  /** How screen readers announce the hint: "last time" by default, "planned" for a ramp step. */
+  hintLabel?: string;
+  /** One line above the row, e.g. "12 reps @ 40% ≈ 55 lb" on a prescribed ramp set. */
+  caption?: string | null;
+  /** Extra class on the row, e.g. the drop segment. */
+  className?: string;
   onChange: (next: SetResult) => void;
   onToggle: () => void;
 }) {
@@ -178,7 +218,11 @@ export function SetRow({
           <span />
         </div>
       )}
-      <div className={`set-row ${muted ? 'ramp' : ''}`} style={columns}>
+      {caption && <div className="set-caption muted tiny">{caption}</div>}
+      <div
+        className={['set-row', muted ? 'ramp' : '', className].filter(Boolean).join(' ')}
+        style={columns}
+      >
         <span className="set-no">{gutter}</span>
         {fields.map((f) => {
           const previous = HINTED.has(f.key) ? (hint?.[f.key] as number | null | undefined) : null;
@@ -191,7 +235,7 @@ export function SetRow({
               step={f.step ?? 1}
               min={0}
               className={hinted ? 'hinted' : undefined}
-              aria-label={`Set ${spoken} ${f.label}${hinted ? `, last time ${previous}` : ''}`}
+              aria-label={`Set ${spoken} ${f.label}${hinted ? `, ${hintLabel} ${previous}` : ''}`}
               placeholder={hinted ? String(previous) : f.placeholder}
               value={(set[f.key] as number | null) ?? ''}
               onChange={(e) => {

@@ -1,4 +1,5 @@
 import type { ExerciseResult, SetResult, WorkoutSession } from '@/types';
+import { segmentFinished } from '@/utils/gymExecution';
 import { canonical, WATCH_SET_FIELDS } from './protocol';
 
 /**
@@ -187,9 +188,10 @@ export type PatchApplication =
   | { state: 'committed'; session: WorkoutSession; changed: boolean }
   | { state: 'conflict'; session: WorkoutSession; conflicts: PatchConflict[] };
 
+/** Done only once every working set and its owed drop segments are finished. */
 const completedFrom = (sets: SetResult[]) => {
   const working = sets.filter((set) => !set.isWarmUp);
-  return working.length > 0 && working.every((set) => set.completed);
+  return working.length > 0 && working.every(segmentFinished);
 };
 
 /**

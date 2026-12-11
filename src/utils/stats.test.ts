@@ -23,6 +23,7 @@ import {
   rirTrend,
   sessionProgress,
   sessionVolume,
+  setDuration,
   setReps,
   totalRepsForExercise,
   totalSessionsFor,
@@ -30,7 +31,7 @@ import {
   workingSetsOf,
 } from './stats';
 import { programFor } from '@/data/programs';
-import { makePain, makePlan, makeResult, makeSession } from '@/test/factories';
+import { makePain, makePlan, makeResult, makeSession, makeSet } from '@/test/factories';
 
 describe('painLevel', () => {
   it('maps 0-2 to green, 3-4 to yellow, 5+ to red', () => {
@@ -559,5 +560,29 @@ describe('bodyweightRollingAverage', () => {
 
   it('skips sessions with no bodyweight recorded', () => {
     expect(bodyweightRollingAverage([makeSession({ bodyweight: null })])).toEqual([]);
+  });
+});
+
+describe('Phase 4 segments never count', () => {
+  it('volume, reps and max reps ignore ramp sets and drop segments', () => {
+    const result = makeResult('chest-press-machine', [
+      { isWarmUp: true, weight: 30, reps: 12 },
+      { weight: 60, reps: 10 },
+      { weight: 60, reps: 9, drops: [{ weight: 45, reps: 12, rir: 1, completed: true }] },
+    ]);
+    expect(exerciseVolume(result)).toBe(60 * 10 + 60 * 9);
+    expect(exerciseReps(result)).toBe(19);
+    const session = makeSession({ results: [result] });
+    expect(maxRepsForExercise([session], 'chest-press-machine')).toBe(10);
+  });
+
+  it('a per-side hold is worth its shorter side; older rows keep durationSeconds', () => {
+    expect(setDuration(makeSet({ durationLeft: 40, durationRight: 35 }))).toBe(35);
+    expect(setDuration(makeSet({ durationSeconds: 30 }))).toBe(30);
+    expect(setDuration(makeSet())).toBeNull();
+    const session = makeSession({
+      results: [makeResult('side-plank', [{ durationLeft: 45, durationRight: 42 }])],
+    });
+    expect(maxDurationForExercise([session], 'side-plank')).toBe(42);
   });
 });

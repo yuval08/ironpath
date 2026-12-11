@@ -5,31 +5,42 @@ import { SCHEMA_VERSION, backupFileSchema } from '@/types';
 import type { BackupFile, UserSettings, WorkoutPlan } from '@/types';
 import { triggerDownload } from './excelExport';
 import { closeCoordinatedRest } from '@/watch/restCoordinator';
+import { cancelIntervalAlerts } from './restNotifications';
 
 export async function buildBackup(): Promise<BackupFile> {
-  const [plans, sessions, personalRecords, settings, suggestions, assessments, importedWeights] =
-    await db.transaction(
-      'r',
-      [
-        db.plans,
-        db.sessions,
-        db.personalRecords,
-        db.settings,
-        db.suggestions,
-        db.assessments,
-        db.importedWeights,
-      ],
-      () =>
-        Promise.all([
-          db.plans.toArray(),
-          db.sessions.toArray(),
-          db.personalRecords.toArray(),
-          db.settings.toArray(),
-          db.suggestions.toArray(),
-          db.assessments.toArray(),
-          db.importedWeights.toArray(),
-        ]),
-    );
+  const [
+    plans,
+    sessions,
+    personalRecords,
+    settings,
+    suggestions,
+    assessments,
+    importedWeights,
+    bodyComposition,
+  ] = await db.transaction(
+    'r',
+    [
+      db.plans,
+      db.sessions,
+      db.personalRecords,
+      db.settings,
+      db.suggestions,
+      db.assessments,
+      db.importedWeights,
+      db.bodyComposition,
+    ],
+    () =>
+      Promise.all([
+        db.plans.toArray(),
+        db.sessions.toArray(),
+        db.personalRecords.toArray(),
+        db.settings.toArray(),
+        db.suggestions.toArray(),
+        db.assessments.toArray(),
+        db.importedWeights.toArray(),
+        db.bodyComposition.toArray(),
+      ]),
+  );
 
   return {
     // The app is Ironpath now. `backupFileSchema` still accepts the old literal,
@@ -44,6 +55,7 @@ export async function buildBackup(): Promise<BackupFile> {
     suggestions,
     assessments,
     importedWeights,
+    bodyComposition,
   };
 }
 
@@ -114,8 +126,9 @@ export async function restoreBackup(json: unknown): Promise<RestoreResult> {
     'suggestions',
     'assessments',
     'importedWeights',
+    'bodyComposition',
   ] as const) {
-    const rows = data[name];
+    const rows = data[name] ?? [];
     if (new Set(rows.map((row) => row.id)).size !== rows.length) {
       throw new Error(`That backup has duplicate ${name} IDs — nothing was changed.`);
     }
@@ -136,6 +149,7 @@ export async function restoreBackup(json: unknown): Promise<RestoreResult> {
       db.suggestions,
       db.assessments,
       db.importedWeights,
+      db.bodyComposition,
       db.meta,
     ],
     async () => {
@@ -156,6 +170,12 @@ export async function restoreBackup(json: unknown): Promise<RestoreResult> {
       await db.suggestions.bulkPut(migrateAll(data.suggestions));
       await db.assessments.bulkPut(migrateAll(data.assessments));
       await db.importedWeights.bulkPut(migrateAll(data.importedWeights));
+      // Backups from before schema v8 have no body-composition array. Keep the
+      // device's measurements rather than wiping data the file never described.
+      if (data.bodyComposition) {
+        await db.bodyComposition.clear();
+        await db.bodyComposition.bulkPut(migrateAll(data.bodyComposition));
+      }
       // A restored session may have the same ID/revision but different content.
       // Keep replay evidence, rotate the epoch, and never silently reuse an old handoff.
       await db.meta.put({ key: 'watch:epoch', value: crypto.randomUUID() });
@@ -164,6 +184,8 @@ export async function restoreBackup(json: unknown): Promise<RestoreResult> {
   );
   // The restored timeline has no running rest; null closes any session's timer.
   await closeCoordinatedRest(null, 'restored');
+  // Nor a running interval walk: its scheduled transition alarms belong to replaced data.
+  await cancelIntervalAlerts().catch(() => {});
 
   return {
     plans: data.plans.length,

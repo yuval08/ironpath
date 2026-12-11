@@ -1,6 +1,11 @@
 import { expect, test } from '@playwright/test';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { version } from '../package.json';
+
+// Read rather than imported: Node 22+ refuses a bare JSON import in an ES module.
+const { version } = JSON.parse(readFileSync(resolve('package.json'), 'utf8')) as {
+  version: string;
+};
 
 test('imports the unchanged strength foundation file and persists it', async ({ page }) => {
   await page.goto('/#/settings');

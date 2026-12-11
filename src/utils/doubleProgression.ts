@@ -6,7 +6,7 @@ import type {
   SetResult,
   WorkoutSession,
 } from '@/types';
-import { performedExerciseId } from './stats';
+import { performedExerciseId, setDuration } from './stats';
 
 /** Descending assistance: the first entry helps the most, the last none at all. */
 export const BAND_LADDER: BandResistance[] = [
@@ -51,6 +51,8 @@ export interface PerformanceSnapshot {
   band: BandResistance | null;
   reps: number[];
   rir: (number | null)[];
+  /** Seconds held per working set (per-side holds count their shorter side); timed work only. */
+  durations?: number[];
   /** Working sets as logged, one entry per set, for the set-by-set history. */
   sets: SetResult[];
 }
@@ -65,6 +67,7 @@ export function snapshotFor(session: WorkoutSession, result: ExerciseResult): Pe
     band: bands[bands.length - 1] ?? null,
     reps: sets.map(progressionReps),
     rir: sets.map((s) => s.rir ?? null),
+    durations: sets.map(setDuration).filter((v): v is number => v != null),
     sets,
   };
 }
@@ -106,7 +109,14 @@ export function previousResult(
   return loggedResults(sessions, exerciseId).at(-1)?.result ?? null;
 }
 
-const HINT_FIELDS = ['weight', 'reps', 'repsLeft', 'repsRight'] as const;
+const HINT_FIELDS = [
+  'weight',
+  'reps',
+  'repsLeft',
+  'repsRight',
+  'durationLeft',
+  'durationRight',
+] as const;
 
 /**
  * Display-only hints, with holes in older saved sessions filled from earlier
@@ -223,7 +233,10 @@ export function formatPerformance(
   } else if (s.band != null) {
     parts.push(s.band === 'none' ? 'Bodyweight' : `${bandLabel(s.band, bandLabels)} band`);
   }
-  if (s.reps.length) parts.push(s.reps.join(' / '));
+  // A timed exercise logs no reps; its holds are the performance.
+  const timed = s.durations?.length && s.reps.every((r) => r === 0);
+  if (timed) parts.push(s.durations!.map((d) => `${d}s`).join(' / '));
+  else if (s.reps.length) parts.push(s.reps.join(' / '));
   if (s.rir.some((v) => v != null)) {
     parts.push(`RIR ${s.rir.map((v) => (v == null ? '–' : v)).join(' / ')}`);
   }

@@ -47,7 +47,10 @@ interface Recommendation {
   text: string;
 }
 
-export function recommendationFor(exerciseId: string): Recommendation {
+export function recommendationFor(
+  exerciseId: string,
+  progressionType?: ExercisePrescription['progressionType'],
+): Recommendation {
   const def = getExercise(exerciseId);
   switch (exerciseId) {
     case 'strict-pull-up':
@@ -66,6 +69,7 @@ export function recommendationFor(exerciseId: string): Recommendation {
     case 'dead-hang':
     case 'single-leg-balance':
     case 'deep-squat-hold':
+    case 'side-plank':
       return { kind: 'time', text: 'Add 5 seconds to each hold.' };
     case 'farmer-carry':
     case 'suitcase-carry':
@@ -82,6 +86,10 @@ export function recommendationFor(exerciseId: string): Recommendation {
       return { kind: 'round', text: 'Add one round, or 5 seconds per round.' };
     default:
       break;
+  }
+  // A prescription that progresses by time (any timed hold) adds duration, not reps.
+  if (progressionType === 'time') {
+    return { kind: 'time', text: 'Add 5 seconds to each hold.' };
   }
   if (def?.loadType === 'band') {
     return { kind: 'band', text: 'Move to the next band up, keeping the same rep range.' };
@@ -123,9 +131,14 @@ interface Tally {
   lastQualifiedAt: string;
   verdict: ProgressionVerdict | null;
   repsHigh: number | null;
+  progressionType: ExercisePrescription['progressionType'] | undefined;
 }
 
-function recommendationForVerdict(verdict: ProgressionVerdict, exerciseId: string): Recommendation {
+function recommendationForVerdict(
+  verdict: ProgressionVerdict,
+  exerciseId: string,
+  progressionType?: ExercisePrescription['progressionType'],
+): Recommendation {
   if (verdict.kind === 'weight') {
     return {
       kind: 'weight',
@@ -143,7 +156,7 @@ function recommendationForVerdict(verdict: ProgressionVerdict, exerciseId: strin
         : 'Use slightly less band assistance next session.',
     };
   }
-  return recommendationFor(exerciseId);
+  return recommendationFor(exerciseId, progressionType);
 }
 
 /**
@@ -188,6 +201,9 @@ export function detectProgressions(
         lastQualifiedAt: sessionTime(session),
         verdict,
         repsHigh: prescription?.repsHigh ?? null,
+        // Only the prescribed movement's rule applies; a substitution keeps its own.
+        progressionType:
+          prescription && prescription.exerciseId === id ? prescription.progressionType : undefined,
       });
     }
   }
@@ -211,8 +227,8 @@ export function detectProgressions(
     if (settled != null && !(tally.lastQualifiedAt > settled)) continue;
 
     const rec = tally.verdict
-      ? recommendationForVerdict(tally.verdict, exerciseId)
-      : recommendationFor(exerciseId);
+      ? recommendationForVerdict(tally.verdict, exerciseId, tally.progressionType)
+      : recommendationFor(exerciseId, tally.progressionType);
     const bestReps = Math.max(0, ...tally.lastResult.sets.map(setReps));
     const ts = nowIso();
     out.push({

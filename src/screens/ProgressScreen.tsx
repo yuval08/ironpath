@@ -3,6 +3,7 @@ import { format } from 'date-fns';
 import { Check, TrendingUp, X } from 'lucide-react';
 import { useAppData } from '@/state/AppDataProvider';
 import { BarChart, ChartCard, LineChart, type Point } from '@/components/Charts';
+import { BodyCompositionCard } from '@/components/BodyCompositionCard';
 import { setSuggestionStatus, totalSessionsFor } from '@/db/repository';
 import { useToast } from '@/state/ToastProvider';
 import {
@@ -216,6 +217,8 @@ export default function ProgressScreen() {
       )}
 
       <PainFlagsCard sessions={done} />
+
+      <BodyCompositionCard unit={settings.weightUnit} />
 
       <BodyweightCard sessions={planSessions} unit={settings.weightUnit} />
     </div>

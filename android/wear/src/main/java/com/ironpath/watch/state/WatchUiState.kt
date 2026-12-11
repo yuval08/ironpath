@@ -9,7 +9,13 @@ enum class SyncState { UpdateNeeded, NeedsReview, WaitingForPhone, SavedOnWatch,
 
 /** Editable set fields, keyed by their wire names. */
 enum class Field(val key: String) {
-    Reps("reps"), RepsLeft("repsLeft"), RepsRight("repsRight"), Weight("weight");
+    Reps("reps"), RepsLeft("repsLeft"), RepsRight("repsRight"), Weight("weight"),
+    /** Protocol 3: timePerSide holds, seconds. */
+    DurationLeft("durationLeft"), DurationRight("durationRight"),
+    /** Protocol 3: the drop segment after a working set (SetResult.drops[0] on the phone). */
+    DropReps("dropReps"), DropWeight("dropWeight");
+    val isWeight get() = this == Weight || this == DropWeight
+    val isDuration get() = this == DurationLeft || this == DurationRight
     companion object { fun of(key: String): Field? = entries.firstOrNull { it.key == key } }
 }
 
@@ -19,14 +25,42 @@ data class SetValues(
     val repsLeft: Double? = null,
     val repsRight: Double? = null,
     val weight: Double? = null,
+    val durationLeft: Double? = null,
+    val durationRight: Double? = null,
+    val dropReps: Double? = null,
+    val dropWeight: Double? = null,
+    val dropCompleted: Boolean = false,
+    val durationSeconds: Double? = null,
+    val avgHeartRate: Double? = null,
+    val maxHeartRate: Double? = null,
 ) {
     operator fun get(field: Field): Double? = when (field) {
         Field.Reps -> reps
         Field.RepsLeft -> repsLeft
         Field.RepsRight -> repsRight
         Field.Weight -> weight
+        Field.DurationLeft -> durationLeft
+        Field.DurationRight -> durationRight
+        Field.DropReps -> dropReps
+        Field.DropWeight -> dropWeight
     }
 }
+
+/** Protocol 3 ramp prescription: "12 reps @ 40% ≈ 25 kg". */
+data class RampPlan(val reps: Int?, val percent: Double?, val note: String?, val weight: Double?)
+
+/** Protocol 3 drop segment that follows this working set; rest waits for it. */
+data class DropPlan(
+    val drops: Int,
+    val reductionPercent: Double,
+    val repsLow: Int,
+    val repsHigh: Int,
+    val targetRir: Double,
+    /** The phone's suggested drop weight (from the planned load); the watch prefers the logged weight. */
+    val weight: Double?,
+)
+
+data class TimedPlan(val low: Int?, val high: Int?)
 
 data class Step(
     val setId: String,
@@ -52,14 +86,26 @@ data class Step(
     val review: Boolean,
     val pending: Boolean,
     val actual: SetValues,
+    val ramp: RampPlan? = null,
+    val drop: DropPlan? = null,
+    val timed: TimedPlan? = null,
+    val intervals: IntervalPlan? = null,
 ) {
     val perSide get() = entryStyle == "repsPerSide"
+    val timedSides get() = entryStyle == "timePerSide"
+    val walk get() = entryStyle == "intervals" && intervals != null
     val hasWeight get() = loadType in WEIGHTED_LOADS
     val completed get() = actual.completed
+    /** Completed working set whose drop is not logged yet. */
+    val dropPending get() = drop != null && completed && !actual.dropCompleted
     /** Fields the watch may edit for this step, in display order. */
     val fields: List<Field>
-        get() = (if (perSide) listOf(Field.RepsLeft, Field.RepsRight) else listOf(Field.Reps)) +
-            (if (hasWeight) listOf(Field.Weight) else emptyList())
+        get() = when {
+            timedSides -> listOf(Field.DurationLeft, Field.DurationRight)
+            walk -> emptyList()
+            else -> (if (perSide) listOf(Field.RepsLeft, Field.RepsRight) else listOf(Field.Reps)) +
+                (if (hasWeight) listOf(Field.Weight) else emptyList())
+        }
     val position get() = if (isWarmUp) "Ramp $rampNumber" else "Set $workingNumber of $workingTotal"
     val title get() = if (slot != null) "$slot · $name" else name
 
@@ -168,6 +214,8 @@ data class SyncInfo(
 
 data class Peer(
     val protocol: Int? = null,
+    /** The phone's hello lists protocol 3 (heart rate streaming, extension fields). */
+    val ext: Boolean = false,
     val phoneVersion: String? = null,
     val watchVersion: String? = null,
     val updatePairKey: String? = null,
@@ -194,6 +242,8 @@ data class WatchSnapshot(
     val closed: Closed?,
     val alerts: Alerts,
     val legacy: Legacy?,
+    /** Protocol 3: set id of a completed working set whose drop comes next. */
+    val pendingDrop: String? = null,
 ) {
     val steps get() = workout?.steps.orEmpty()
     fun step(setId: String?): Step? = setId?.let { id -> steps.firstOrNull { it.setId == id } }
@@ -229,8 +279,11 @@ data class WatchUiState(
     val preciseOn: Boolean = true,
     /** Inline result under the Settings test buttons; cleared after 4 s. */
     val testResult: Pair<String, String>? = null,
+    /** The interval walk in progress on this watch (protocol 3), or one that ended but is not saved yet. */
+    val walk: WalkSession? = null,
 ) {
-    /** The set S2 shows: the explicit pick, else the store's next step. */
-    val currentStep: Step? get() = snapshot.step(selectedSetId) ?: snapshot.step(snapshot.next?.setId)
+    /** The set S2 shows: the explicit pick, else a pending drop, else the store's next step. */
+    val currentStep: Step? get() = snapshot.step(selectedSetId) ?: snapshot.step(snapshot.pendingDrop)
+        ?: snapshot.step(snapshot.next?.setId)
     val showRest get() = snapshot.runningRest != null && !peekDuringRest
 }

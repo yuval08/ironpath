@@ -17,6 +17,11 @@ class WatchPrefs(context: Context) {
         get() = prefs.getBoolean("alertInDnd", true)
         set(value) = prefs.edit { putBoolean("alertInDnd", value) }
 
+    /** The heart-rate permission was requested once (before the first interval walk); never nag again. */
+    var heartRateAsked: Boolean
+        get() = prefs.getBoolean("heartRateAsked", false)
+        set(value) = prefs.edit { putBoolean("heartRateAsked", value) }
+
     /** The one-time "Allow wrist alerts?" dialog has been answered. */
     var permissionAsked: Boolean
         get() = prefs.getBoolean("permissionAsked", false)

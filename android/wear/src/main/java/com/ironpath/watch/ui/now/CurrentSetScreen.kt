@@ -31,6 +31,8 @@ import com.ironpath.watch.ui.components.FixedScreen
 import com.ironpath.watch.ui.components.UndoPill
 import com.ironpath.watch.ui.components.ValueTile
 import com.ironpath.watch.ui.components.rememberNow
+import com.ironpath.watch.ui.walk.WalkActions
+import com.ironpath.watch.ui.walk.WalkStep
 
 /** Actions S2 can trigger; kept as one bundle so screens stay previewable. */
 data class CurrentSetActions(
@@ -40,6 +42,9 @@ data class CurrentSetActions(
     val onReview: () -> Unit = {},
     val onExercises: () -> Unit = {},
     val onUndo: () -> Unit = {},
+    /** Protocol 3: log the pending drop segment (rest starts after it). */
+    val onDrop: () -> Unit = {},
+    val walk: WalkActions = WalkActions(),
 )
 
 /** S2: the logging screen. One tap on Done set logs the pre-filled values. */
@@ -51,6 +56,8 @@ fun CurrentSetScreen(state: WatchUiState, actions: CurrentSetActions) {
         steps.isEmpty() -> Message("No sets to log on watch", "Use your phone for this workout.")
         step == null -> AllDone(actions.onExercises)
         !step.supported -> Unsupported(step, state, actions)
+        step.dropPending -> DropSet(step, state, actions)
+        step.walk -> WalkStep(step, state, actions.walk)
         else -> LogSet(step, state, actions)
     }
 }
@@ -77,7 +84,44 @@ private fun LogSet(step: Step, state: WatchUiState, actions: CurrentSetActions) 
         Text(step.position, style = MaterialTheme.typography.labelMedium,
             color = if (step.isWarmUp) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant)
         Tiles(step, values, editor, actions.onAdjust)
-        if (step.target.isNotBlank()) Text("Target ${Format.target(step.target)}", style = MaterialTheme.typography.bodySmall,
+        val hint = when {
+            step.ramp != null -> Format.ramp(step.ramp, step.unit)
+            step.target.isNotBlank() -> "Target ${Format.target(step.target)}"
+            else -> null
+        }
+        hint?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center) }
+        // The drop follows this set at once, so say so before it is logged.
+        if (step.drop != null && !step.completed) Text("Then ${Format.drop(step.drop)}", style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.tertiary, textAlign = TextAlign.Center)
+    }
+}
+
+/** Drop segment right after its working set: no rest until it is logged; weight pre-filled at the reduction. */
+@Composable
+private fun DropSet(step: Step, state: WatchUiState, actions: CurrentSetActions) {
+    val drop = step.drop ?: return
+    val prefill = Prefill.dropValues(step, state.snapshot.steps)
+    val editor = state.editor?.takeIf { it.setId == step.setId } ?: Editor.open(step)
+    val values = editor.values(step, prefill, Prefill.DROP_FIELDS)
+    val enabled = !state.busy && !step.review && values[Field.DropReps] != null
+    FixedScreen(edgeButton = {
+        EdgeButton(onClick = actions.onDrop, buttonSize = primaryEdgeButtonSize(), enabled = enabled) { Text("Done drop") }
+    }) {
+        StatusLine(state, actions.onUndo)
+        ExerciseTitle(step.name, step.slot)
+        Text("Drop set · now", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+            val reps = Format.number(values[Field.DropReps])
+            ValueTile(reps, "reps", "Drop reps, $reps. Double tap to change.", { actions.onAdjust(Field.DropReps) }, Modifier.weight(1f),
+                edited = Field.DropReps in editor.touched, stale = Field.DropReps in editor.stale)
+            if (step.hasWeight) {
+                val weight = Format.number(values[Field.DropWeight])
+                ValueTile(weight, step.unit, "Drop weight, $weight ${unitName(step.unit)}. Double tap to change.",
+                    { actions.onAdjust(Field.DropWeight) }, Modifier.weight(1f),
+                    edited = Field.DropWeight in editor.touched, stale = Field.DropWeight in editor.stale)
+            }
+        }
+        Text(Format.drop(drop) + " · RIR ${Format.number(drop.targetRir)}", style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
     }
 }
@@ -87,6 +131,13 @@ private fun Tiles(step: Step, values: Map<Field, Double?>, editor: Editor, onAdj
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
         val weighted = step.hasWeight || step.bandLabel != null
         val repsModifier = if (weighted) Modifier.weight(1f) else Modifier.fillMaxWidth(0.8f)
+        if (step.timedSides) {
+            val text = "${Format.seconds(values[Field.DurationLeft])} / ${Format.seconds(values[Field.DurationRight])}"
+            ValueTile(text, "L / R hold", "Hold per side, $text. Double tap to change.", { onAdjust(Field.DurationLeft) },
+                Modifier.fillMaxWidth(0.8f), edited = Field.DurationLeft in editor.touched || Field.DurationRight in editor.touched,
+                stale = Field.DurationLeft in editor.stale || Field.DurationRight in editor.stale)
+            return@Row
+        }
         if (step.perSide) {
             val text = "${Format.number(values[Field.RepsLeft])} / ${Format.number(values[Field.RepsRight])}"
             ValueTile(text, "L / R reps", "Reps per side, $text. Double tap to change.", { onAdjust(Field.RepsLeft) }, repsModifier,

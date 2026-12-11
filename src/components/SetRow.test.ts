@@ -146,3 +146,42 @@ describe('accepting visible hints', () => {
     });
   });
 });
+
+describe('timePerSide (schema v8)', () => {
+  it('shows a left and a right duration instead of one shared value', () => {
+    expect(fieldsFor('timePerSide', 'lb', 'dumbbell', 'rir').map((f) => f.key)).toEqual([
+      'durationLeft',
+      'durationRight',
+      'weight',
+      'rir',
+    ]);
+    expect(fieldsFor('timePerSide', 'lb', 'bodyweight', 'rir').map((f) => f.key)).toEqual([
+      'durationLeft',
+      'durationRight',
+      'rir',
+    ]);
+  });
+
+  it('mirrors left into right until the right is set on its own, keeping the minimum as the hold', () => {
+    const blank = makeSet({ completed: false });
+    const left = applyField(blank, 'durationLeft', 40);
+    expect(left).toMatchObject({ durationLeft: 40, durationRight: 40, durationSeconds: 40 });
+    const right = applyField(left, 'durationRight', 35);
+    expect(right).toMatchObject({ durationLeft: 40, durationRight: 35, durationSeconds: 35 });
+    expect(applyField(right, 'durationLeft', 45)).toMatchObject({
+      durationLeft: 45,
+      durationRight: 35,
+      durationSeconds: 35,
+    });
+    expect(
+      applyField(applyField(right, 'durationLeft', null), 'durationRight', null),
+    ).toMatchObject({ durationSeconds: null });
+  });
+
+  it('accepts per-side hold hints and derives the shared duration', () => {
+    const hint = makeSet({ durationLeft: 30, durationRight: 32 });
+    expect(
+      acceptSetHints(makeSet({ completed: false }), hint, 'timePerSide', 'none'),
+    ).toMatchObject({ durationLeft: 30, durationRight: 32, durationSeconds: 30 });
+  });
+});

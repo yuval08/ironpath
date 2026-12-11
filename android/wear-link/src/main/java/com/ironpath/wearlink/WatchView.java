@@ -54,6 +54,13 @@ final class WatchView {
                 .put("vibrate", snapshot.optBoolean("vibrate", true)).put("steps", snapshot.getJSONArray("steps"));
             next = NextUp.compute(snapshot, last == null ? null : setId(last.getJSONObject("body")));
         }
+        // Protocol 3: a completed working set whose drop is not logged yet comes before anything else.
+        Object pendingDrop = JSONObject.NULL;
+        if (visible) {
+            JSONArray steps = snapshot.getJSONArray("steps");
+            for (int i = 0; i < steps.length() && pendingDrop == JSONObject.NULL; i++)
+                if (WorkStore.dropPending(steps.getJSONObject(i), false)) pendingDrop = steps.getJSONObject(i).getString("setId");
+        }
         JSONObject rest = rest(store, db, clock, sync.getBoolean("phoneReachable"));
         JSONObject undo = null;
         boolean canUndo = last != null && visible && freeze == null && !store.pausedV1(db) && !legacyBlocked;
@@ -82,8 +89,9 @@ final class WatchView {
 
         return report.put("phase", phase).put("mode", mode).put("syncState", syncState).put("sync", sync)
             .put("peer", new JSONObject().put("protocol", protocol).put("phoneVersion", phoneVersion).put("watchVersion", watchVersion)
-                .put("updatePairKey", pairKey == null ? JSONObject.NULL : pairKey).put("updateTarget", incompatible ? "phone" : JSONObject.NULL))
-            .put("workout", nullable(workout)).put("next", nullable(next)).put("rest", nullable(rest)).put("undo", nullable(undo))
+                .put("updatePairKey", pairKey == null ? JSONObject.NULL : pairKey).put("updateTarget", incompatible ? "phone" : JSONObject.NULL)
+                .put("ext", WorkStore.extHello(hello)))
+            .put("workout", nullable(workout)).put("next", nullable(next)).put("pendingDrop", pendingDrop).put("rest", nullable(rest)).put("undo", nullable(undo))
             .put("conflicts", conflicts)
             .put("freeze", freeze == null ? JSONObject.NULL : new JSONObject().put("id", freeze.getString("id"))
                 .put("reason", freeze.getString("reason")).put("sinceWall", freeze.getLong("sinceWall")))

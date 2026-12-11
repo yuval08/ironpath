@@ -44,3 +44,39 @@ describe('target line', () => {
     ).toBe('20–40 s');
   });
 });
+
+describe('target line, Phase 4', () => {
+  it('states per-side holds and this week’s drop', () => {
+    expect(
+      targetLine(
+        prescription({
+          exerciseId: 'side-plank',
+          entryStyle: 'timePerSide',
+          durationSecondsLow: 30,
+          durationSecondsHigh: 45,
+          perSide: true,
+        }),
+      ),
+    ).toBe('30–45 s / side');
+    expect(
+      targetLine(
+        prescription({
+          repsLow: 8,
+          repsHigh: 12,
+          targetRirLow: 1,
+          targetRirHigh: 2,
+          dropSet: {
+            setNumber: 3,
+            drops: 1,
+            reductionPercent: 25,
+            repsLow: 8,
+            repsHigh: 12,
+            targetRir: 1,
+            restBeforeDropSeconds: 0,
+          },
+        }),
+      ),
+    ).toBe('8–12 reps @ RIR 1–2 + drop on set 3: −25% × 8–12');
+    expect(targetLine(prescription({ repsLow: 8, repsHigh: 12, dropSet: null }))).toBe('8–12 reps');
+  });
+});

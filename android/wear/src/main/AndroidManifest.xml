@@ -8,11 +8,21 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Interval walks: wrist heart rate through Health Services (runtime permission, asked before the first walk). -->
+    <uses-permission android:name="android.permission.BODY_SENSORS" android:maxSdkVersion="35" />
+    <uses-permission android:name="android.permission.health.READ_HEART_RATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_HEALTH" />
+    <uses-feature android:name="android.hardware.sensor.heartrate" android:required="false" />
     <application android:name=".WatchApplication" android:allowBackup="false" android:icon="@drawable/ic_ironpath" android:label="Ironpath" android:theme="@android:style/Theme.DeviceDefault">
         <meta-data android:name="com.google.android.wearable.standalone" android:value="false" />
         <service android:name=".RestTimerService" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="User-started workout rest countdown, wrist alert, and ongoing timer notification" />
+        </service>
+        <!-- Interval walk: segment timer, transition haptics and heart rate with the screen off. -->
+        <service android:name=".walk.IntervalWalkService" android:exported="false" android:foregroundServiceType="health|specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-started interval walk timer with segment change alerts (used when heart rate is not allowed)" />
         </service>
         <receiver android:name=".RestAlarmReceiver" android:exported="false">
             <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED" /></intent-filter>

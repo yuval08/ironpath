@@ -37,9 +37,7 @@ export default function App() {
 
   // Nested routes (/workout/:id, /library/:id) inherit their parent's title.
   const title =
-    TITLES[location.pathname] ??
-    TITLES[`/${location.pathname.split('/')[1] ?? ''}`] ??
-    'Ironpath';
+    TITLES[location.pathname] ?? TITLES[`/${location.pathname.split('/')[1] ?? ''}`] ?? 'Ironpath';
 
   return (
     <div className="app">

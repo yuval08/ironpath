@@ -28,7 +28,9 @@ public final class WorkProtocol {
         "idReused", "invalid", "reviewMissing", "pending", "closed", "frozen", "stale");
     static final Set<String> WORK_V2_TYPES = set("hello", "snapshot", "mutation", "result", "ack", "control", "status", "diagRequest", "diagChunk",
         // Phone → watch debug logging switch. Not durable and never acknowledged; builds before it reject it as unknown.
-        "diagConfig");
+        "diagConfig",
+        // Protocol 3: watch → phone live heart rate. Not durable, never acknowledged; only sent to a phone whose hello lists 3.
+        "heartRate");
     static final Set<String> REST_TYPES = set("restOp", "restState", "restArmed");
 
     public final int version;
@@ -184,6 +186,7 @@ public final class WorkProtocol {
                 break;
             case "diagChunk": validateDiagChunk(); break;
             case "diagConfig": keys(body, req("debug")); bool(body, "debug"); break;
+            case "heartRate": validateHeartRate(body); break;
             case "restOp": validateRestOp(); break;
             case "restState": validateRestState(); break;
             default: validateRestArmed();
@@ -267,16 +270,30 @@ public final class WorkProtocol {
     /** watchSetStateSchema (full) or its .partial().strict() form. */
     private static void validateSet(JSONObject set, boolean partial) throws Exception {
         if (set.length() == 0 || (!partial && set.length() != MutationRules.WATCH_SET_FIELDS.size())) throw new IllegalArgumentException("Invalid set fields");
-        validateSparse(set);
+        validateSparse(set, false);
     }
-    private static void validateSparse(JSONObject set) throws Exception {
+    /** v2 step actual: every base field, plus any protocol 3 extension fields (watchSetStateExtSchema). */
+    private static void validateSetExt(JSONObject set) throws Exception {
+        for (String key : MutationRules.WATCH_SET_FIELDS) if (!set.has(key)) throw new IllegalArgumentException("Invalid set fields");
+        validateSparse(set, true);
+    }
+    private static void validateSparse(JSONObject set) throws Exception { validateSparse(set, true); }
+    private static void validateSparse(JSONObject set, boolean ext) throws Exception {
         for (var it = set.keys(); it.hasNext();) {
             String key = it.next();
-            if (!MutationRules.WATCH_SET_FIELDS.contains(key)) throw new IllegalArgumentException("Unknown set field");
+            if (!(ext ? MutationRules.ALL_FIELDS : MutationRules.WATCH_SET_FIELDS).contains(key)) throw new IllegalArgumentException("Unknown set field");
             Object value = set.get(key);
-            if (key.equals("completed")) {
+            if (key.equals("completed") || key.equals("dropCompleted")) {
                 if (!(value instanceof Boolean)) throw new IllegalArgumentException("Invalid completion flag");
-            } else metric(value, key.equals("rpe") ? 10 : key.equals("rir") ? 100 : 100000);
+            } else metric(value, fieldMax(key));
+        }
+    }
+    static double fieldMax(String key) {
+        switch (key) {
+            case "rpe": return 10;
+            case "rir": case "dropRir": return 100;
+            case "avgHeartRate": case "maxHeartRate": return 300;
+            default: return 100000;
         }
     }
     private static void metric(Object value, double max) {
@@ -335,16 +352,67 @@ public final class WorkProtocol {
             JSONObject step = steps.getJSONObject(i);
             keys(step, req("setId", "prescriptionId", "exerciseId", "name", "setNumber", "workingNumber", "workingTotal",
                 "isWarmUp", "entryStyle", "loadType", "unit", "target", "recommendedWeight", "band", "restAfter", "supported",
-                "actual", "slot", "group", "bandLabel", "review"));
+                "actual", "slot", "group", "bandLabel", "review"), "ramp", "drop", "timed", "intervals");
             if (!ids.add(string(step, "setId", 512))) throw new IllegalArgumentException("Duplicate set ID");
             string(step, "prescriptionId", 512); string(step, "exerciseId", 512); text(step, "name", 256);
             range(step, "setNumber", 1, 9007199254740991L); count(step, "workingNumber"); count(step, "workingTotal");
             bool(step, "isWarmUp"); text(step, "entryStyle", 40); text(step, "loadType", 40);
             oneOf(step, "unit", "kg", "lb"); text(step, "target", 256); metric(step.get("recommendedWeight"), 100000);
             nullableText(step, "band", 40); range(step, "restAfter", 0, 86400); bool(step, "supported");
-            validateSet(step.getJSONObject("actual"), false);
+            validateSetExt(step.getJSONObject("actual"));
             nullableText(step, "slot", 8); range(step, "group", 0, 400); nullableText(step, "bandLabel", 40); bool(step, "review");
+            validateStepExtensions(step);
         }
+    }
+    /** Protocol 3 step extensions (watchStepExtShape); each key is optional. */
+    static void validateStepExtensions(JSONObject step) throws Exception {
+        if (step.has("ramp")) {
+            JSONObject ramp = step.getJSONObject("ramp");
+            keys(ramp, req("reps", "percent", "note", "weight"));
+            if (ramp.get("reps") != JSONObject.NULL) range(ramp, "reps", 1, 1000);
+            if (ramp.get("percent") != JSONObject.NULL) between(ramp, "percent", 0, false, 100);
+            nullableText(ramp, "note", 120); metric(ramp.get("weight"), 100000);
+        }
+        if (step.has("drop")) {
+            JSONObject drop = step.getJSONObject("drop");
+            keys(drop, req("drops", "reductionPercent", "repsLow", "repsHigh", "targetRir", "weight"));
+            range(drop, "drops", 1, 10); between(drop, "reductionPercent", 0, false, 100);
+            range(drop, "repsLow", 0, 1000); range(drop, "repsHigh", 0, 1000); between(drop, "targetRir", 0, true, 100);
+            metric(drop.get("weight"), 100000);
+        }
+        if (step.has("timed")) {
+            JSONObject timed = step.getJSONObject("timed");
+            keys(timed, req("low", "high"));
+            for (String key : new String[]{"low", "high"}) if (timed.get(key) != JSONObject.NULL) range(timed, key, 0, 86400);
+        }
+        if (step.has("intervals")) {
+            JSONObject plan = step.getJSONObject("intervals");
+            keys(plan, req("warmUpSeconds", "cycles", "work", "recover", "coolDownSeconds"));
+            range(plan, "warmUpSeconds", 0, 86400); range(plan, "cycles", 1, 100); range(plan, "coolDownSeconds", 0, 86400);
+            for (String key : new String[]{"work", "recover"}) {
+                JSONObject segment = plan.getJSONObject(key);
+                keys(segment, req("seconds", "label", "rpeLow", "rpeHigh"));
+                range(segment, "seconds", 1, 86400); text(segment, "label", 40);
+                between(segment, "rpeLow", 0, true, 10); between(segment, "rpeHigh", 0, true, 10);
+            }
+        }
+    }
+    /** Finite number in (min, max] or [min, max]. */
+    private static double between(JSONObject object, String key, double min, boolean inclusiveMin, double max) throws Exception {
+        Object value = object.get(key);
+        if (!(value instanceof Number)) throw new IllegalArgumentException("Invalid " + key);
+        double n = ((Number) value).doubleValue();
+        if (!Double.isFinite(n) || (inclusiveMin ? n < min : n <= min) || n > max) throw new IllegalArgumentException("Invalid " + key);
+        return n;
+    }
+    /** heartRateSchema in src/watch/protocol.ts. */
+    static void validateHeartRate(JSONObject body) throws Exception {
+        keys(body, req("sessionId", "setId", "bpm", "avg", "max", "samples", "measuredAtWall", "sensor"));
+        string(body, "sessionId", 512);
+        if (body.get("setId") != JSONObject.NULL) string(body, "setId", 512);
+        for (String key : new String[]{"bpm", "avg", "max"}) metric(body.get(key), 300);
+        count(body, "samples"); count(body, "measuredAtWall");
+        oneOf(body, "sensor", "ok", "denied", "unavailable");
     }
     private static String resultCode(JSONObject object) throws Exception {
         Object code = object.get("code");
@@ -357,7 +425,7 @@ public final class WorkProtocol {
             JSONObject field = fields.getJSONObject(i);
             // Every changed field of the op is listed; `conflict` marks the ones that actually conflicted.
             keys(field, req("field", "phone", "requested", "conflict"));
-            if (!MutationRules.WATCH_SET_FIELDS.contains(field.get("field"))) throw new IllegalArgumentException("Invalid field");
+            if (!MutationRules.ALL_FIELDS.contains(field.get("field"))) throw new IllegalArgumentException("Invalid field");
             boolOrMetric(field.get("phone")); boolOrMetric(field.get("requested")); bool(field, "conflict");
         }
     }

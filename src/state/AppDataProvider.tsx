@@ -7,6 +7,7 @@ import { migrateAll } from '@/db/migrations';
 import { reconcileWatchInbox, releaseStaleFreeze } from '@/watch/transport';
 import { WatchLink, watchLinkSupported } from '@/utils/watchLink';
 import { applyDebugLogging, recordDebugDiagnostic, recordJsDiagnostic } from '@/watch/diagnostics';
+import { useHealthConnectAutoSync } from '@/hooks/useHealthConnectSync';
 import type {
   FinalAssessment,
   ImportedWeight,
@@ -169,6 +170,13 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     [seeded],
     [] as WorkoutSession[],
   );
+
+  // Phone APK only: completed sessions and body composition → Health Connect (Settings toggle).
+  useHealthConnectAutoSync({
+    ready: seeded,
+    enabled: settings?.healthConnectSync === true,
+    sessions: sessions ?? [],
+  });
 
   const records = useLiveQuery(
     async () => migrateAll(await db.personalRecords.toArray()),

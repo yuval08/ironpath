@@ -2,8 +2,8 @@
 
 Use **Settings → Your plans → Import plan from JSON** and select a UTF-8 `.json`
 file, at most 1 MiB. The same control is available on the Plan screen.
-A successful import creates a new, active plan, starting on the next Monday at
-week 1. Existing plans and workout history are retained. Reimporting creates
+A successful import creates a new, active plan at week 1, starting on the file's
+`startDate` if it has one that is not in the past, otherwise on the next Monday. Existing plans and workout history are retained. Reimporting creates
 another independent plan; it does not update the previous import.
 
 This is a **program definition**, not an app backup. Use **Import JSON backup**
@@ -47,8 +47,9 @@ rejected; field names and enum values are case-sensitive. There is no file
 | `warmUp`            | `[]`                      | Checklist objects: unique nonempty `id`, nonempty `label`, optional library `exerciseId`.           |
 | `keyLifts`          | `[]`                      | Library IDs to summarize in Progress, in display order. Each must be prescribed in `days`.          |
 | `timing`            | `{}`                      | Session estimate settings, described below.                                                         |
+| `startDate`         | Omitted                   | Fixed start `yyyy-MM-dd`. Used when the plan is created unless it is already past.                  |
 
-Do not supply stored-plan fields such as `currentWeek`, `programId`, `startDate`,
+Do not supply stored-plan fields such as `currentWeek`, `programId`,
 `recommendedWeight`, `sessions`, or `builtFingerprint`.
 
 ## Training days and blocks
@@ -57,7 +58,8 @@ Each day requires `weekday`, `dayType`, `title` (nonempty), `focus` (string), an
 `blocks` (nonempty array). Allowed weekdays: `monday`, `tuesday`, `wednesday`,
 `thursday`, `friday`. Each weekday must be unique. Weekend days are unsupported.
 
-Allowed `dayType` keys: `upperA`, `lowerA`, `mobility`, `upperB`, `lowerB`.
+Allowed `dayType` keys: `upperA`, `lowerA`, `mobility`, `upperB`, `lowerB`,
+`fullA`, `fullB`, `fullC`, `cardioA`, `cardioB`.
 Each may appear once. These are internal slots: use `title` to label the actual
 workout. Days run in array order; put them in calendar order for a normal schedule.
 
@@ -84,24 +86,28 @@ blocks if every exercise provides its own rest.
 
 ## Exercise fields
 
-| Field          | Required / default           | Meaning                                                                                                |
-| -------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `exercise`     | Required                     | Exact exercise-library ID.                                                                             |
-| `sets`         | Required                     | Integer 1–50 working sets.                                                                             |
-| `reps`         | At least `reps` or `seconds` | `[low, high]`, nonnegative integers, low ≤ high. Fixed target: `[10,10]`.                              |
-| `seconds`      | At least `reps` or `seconds` | Duration `[low, high]` in nonnegative integer seconds. Required for timed entry styles.                |
-| `entryStyle`   | `"reps"`                     | `reps`, `repsPerSide`, `time`, `timePerSide`, `distance`, `stepsPerDirection`, or `treadmill`.         |
-| `perSide`      | `false`                      | Marks per-side work and doubles its work-duration estimate. Set explicitly with per-side entry styles. |
-| `restSeconds`  | Inherit block                | Straight sets only; see above.                                                                         |
-| `role`         | `"accessory"`                | `prep`, `main`, `accessory`, `finisher`; controls which weekly set cap applies.                        |
-| `progression`  | `"fixed"`                    | `double`, `bandAssist`, `reps`, `time`, `fixed`.                                                       |
-| `rir`          | `null`                       | Target reps in reserve `[low, high]`, nonnegative numbers, low ≤ high.                                 |
-| `loadStep`     | `null`                       | Named load increment; must exist in **both** unit maps.                                                |
-| `rampSets`     | `0`                          | Integer 0–20 non-working ramp sets before working sets.                                                |
-| `band`         | Omitted                      | `none`, `extraLight`, `light`, `medium`, `heavy`, `extraHeavy`.                                        |
-| `optional`     | `false`                      | Marks an optional exercise.                                                                            |
-| `notes`        | Omitted                      | Plain-text coaching notes.                                                                             |
-| `alternatives` | `[]`                         | Library IDs added to the exercise's normal substitutions.                                              |
+| Field             | Required / default                  | Meaning                                                                                                     |
+| ----------------- | ----------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `exercise`        | Required                            | Exact exercise-library ID.                                                                                  |
+| `sets`            | Required                            | Integer 1–50 working sets.                                                                                  |
+| `reps`            | One of `reps`/`seconds`/`intervals` | `[low, high]`, nonnegative integers, low ≤ high. Fixed target: `[10,10]`.                                   |
+| `seconds`         | One of `reps`/`seconds`/`intervals` | Duration `[low, high]` in nonnegative integer seconds. Required for timed entry styles.                     |
+| `entryStyle`      | `"reps"`                            | `reps`, `repsPerSide`, `time`, `timePerSide`, `distance`, `stepsPerDirection`, `treadmill`, or `intervals`. |
+| `perSide`         | `false`                             | Marks per-side work and doubles its work-duration estimate. Set explicitly with per-side entry styles.      |
+| `restSeconds`     | Inherit block                       | Straight sets only; see above.                                                                              |
+| `role`            | `"accessory"`                       | `prep`, `main`, `accessory`, `finisher`; controls which weekly set cap applies.                             |
+| `progression`     | `"fixed"`                           | `double`, `bandAssist`, `reps`, `time`, `fixed`.                                                            |
+| `rir`             | `null`                              | Target reps in reserve `[low, high]`, nonnegative numbers, low ≤ high.                                      |
+| `loadStep`        | `null`                              | Named load increment; must exist in **both** unit maps.                                                     |
+| `rampSets`        | `0`                                 | Integer 0–20 non-working ramp sets before working sets (count only).                                        |
+| `ramp`            | Omitted                             | 1–20 prescribed ramp sets `{ "reps"?, "percent"?, "note"? }`; replaces `rampSets` (count = length).         |
+| `rampRestSeconds` | Omitted                             | Rest timer after the **last** ramp set. No timer runs between ramp sets. Needs `ramp` or `rampSets`.        |
+| `dropSet`         | Omitted                             | Drop segment after one working set in listed weeks; see below.                                              |
+| `intervals`       | Omitted                             | Interval session; requires `entryStyle: "intervals"`. See below.                                            |
+| `band`            | Omitted                             | `none`, `extraLight`, `light`, `medium`, `heavy`, `extraHeavy`.                                             |
+| `optional`        | `false`                             | Marks an optional exercise.                                                                                 |
+| `notes`           | Omitted                             | Plain-text coaching notes.                                                                                  |
+| `alternatives`    | `[]`                                | Library IDs added to the exercise's normal substitutions.                                                   |
 
 For loaded exercises, use `progression: "double"`, `reps`, `rir`, and a named
 `loadStep`. Load increments are equipment steps, not unit conversions. For example,
@@ -111,6 +117,50 @@ in the workout; this format does not prefill weights.
 For assisted pull-ups, use `bandAssist` and `band`. For holds, use `entryStyle:
 "time"`, `seconds`, and optionally `progression: "time"`. Reps/seconds are numeric
 ranges, never strings such as `"8-12"` or `"30s"`.
+
+### Ramp sets, drop sets and intervals
+
+```json
+"ramp": [{ "reps": 12, "percent": 40 }, { "reps": 6, "percent": 65 }, { "reps": 3, "percent": 80 }],
+"rampRestSeconds": 60
+```
+
+`percent` is a share of the day's working weight. Omit it for an unloaded ramp
+(an assisted pull-up warm-up with more band assistance) and describe it in `note`.
+Omit `reps` too when the prescription gives no count ("one light preparation
+set"): the app then shows "Light set" and invents no target.
+
+```json
+"dropSet": {
+  "weeks": [3, 4, 5, 6, 7, 8, 9],
+  "setNumber": 3,
+  "drops": 1,
+  "reductionPercent": 25,
+  "reps": [8, 12],
+  "restBeforeDropSeconds": 0,
+  "rir": [1, 1]
+}
+```
+
+A drop extends a working set; it is not an extra set and never counts as volume.
+`weeks` are program week numbers after `repeat` expansion and must lie inside the
+schedule. `setNumber` must not exceed `sets`; a week whose set cap removes that set
+has no drop. `restBeforeDropSeconds` must be `0`. Drops are only allowed on
+externally loaded exercises (machine, cable, dumbbell, barbell, kettlebell).
+
+```json
+"entryStyle": "intervals",
+"intervals": {
+  "warmUpSeconds": 300,
+  "cycles": 5,
+  "work": { "seconds": 180, "label": "Fast walk", "rpe": [6, 7] },
+  "recover": { "seconds": 180, "label": "Recovery walk", "rpe": [3, 4] },
+  "coolDownSeconds": 300
+}
+```
+
+An interval exercise needs no `reps` or `seconds`; its duration is
+warm-up + cycles × (work + recover) + cool-down.
 
 Distance and treadmill entries can be logged, but this definition format has no
 prescribed-distance, treadmill speed/incline, or minutes fields. It still requires
@@ -141,5 +191,9 @@ Optional `timing` fields: `secondsPerRep` (positive number, default 3),
 `transitionSeconds` (nonnegative number, default 30), and `intraSupersetSeconds`
 (nonnegative number, default 0). These affect estimated session duration;
 `intraSupersetSeconds` does not start a rest timer between superset members.
-Estimates use the top rep/duration target, include prescribed rest and ramps,
-and exclude the warm-up checklist.
+Estimates use the top rep/duration target, include prescribed rest, ramps (priced
+by their reps when the step gives them, else a flat 25 s, plus `rampRestSeconds`), this week's drop
+segments and full interval sessions, and exclude the warm-up checklist.
+
+The Phase 4 program ships as an importable file:
+[phase4-core-specialization.json](phase4-core-specialization.json).

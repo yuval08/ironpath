@@ -3,6 +3,7 @@ import type { WarmUpItem } from './timing';
 import { movementResilienceProgram } from './movementResilience';
 import { compileProgram } from './compile';
 import hypertrophy14Json from './definitions/hypertrophy-14wk.json';
+import coreSpecialization9Json from './definitions/core-specialization-9wk.json';
 
 /**
  * The registry every screen, the repository and the exporter read from.
@@ -36,6 +37,8 @@ export interface ProgramDefinition {
   syncStoredPlans?: boolean;
   /** Exercises summarised at the top of the Progress screen. */
   keyLifts?: string[];
+  /** Fixed start date (yyyy-MM-dd) for new plans, honoured while it is not in the past. */
+  startDate?: string;
 }
 
 /**
@@ -46,10 +49,15 @@ export interface ProgramDefinition {
  * sessions reference ids minted by that code, and it is finished work.
  */
 const hypertrophy14Program = compileProgram(hypertrophy14Json, 'hypertrophy-14wk');
+const coreSpecialization9Program = compileProgram(
+  coreSpecialization9Json,
+  'core-specialization-9wk',
+);
 
 export const PROGRAMS: Record<Exclude<ProgramId, 'custom'>, ProgramDefinition> = {
   'movement-resilience': movementResilienceProgram,
   'hypertrophy-14wk': hypertrophy14Program,
+  'core-specialization-9wk': coreSpecialization9Program,
 };
 
 /**
@@ -84,7 +92,12 @@ export function programFor(source: ProgramId | WorkoutPlan): ProgramDefinition {
 /** New plans are created from this unless the user picks another program. */
 export const DEFAULT_PROGRAM_ID: ProgramId = 'hypertrophy-14wk';
 
-export { estimateSessionMinutes, supersetGroups, type WarmUpItem } from './timing';
+export {
+  estimateSessionMinutes,
+  intervalTotalSeconds,
+  supersetGroups,
+  type WarmUpItem,
+} from './timing';
 export {
   WARM_UP,
   DAY_LABELS,

@@ -33,6 +33,59 @@ const rirRange = z
 /** Load steps are named, so a plan says "dumbbell" and each unit supplies a real jump. */
 export const loadStepNameSchema = z.string().min(1);
 
+/**
+ * One warm-up set: reps at a % of the working weight. Omit `percent` for unloaded
+ * ramps, and `reps` where the prescription gives none ("one light preparation set").
+ */
+export const programRampStepSchema = z
+  .object({
+    reps: z.number().int().positive().optional(),
+    percent: z.number().positive().max(100).optional(),
+    note: z.string().optional(),
+  })
+  .strict();
+
+/**
+ * A drop segment on one working set, in the listed weeks only. It extends the
+ * working set rather than adding one: no rest before it, rest after it.
+ */
+export const programDropSetSchema = z
+  .object({
+    /** 1-based program weeks (after `repeat` expansion) in which the drop is performed. */
+    weeks: z.array(z.number().int().positive()).min(1),
+    setNumber: z.number().int().positive(),
+    drops: z.number().int().positive().default(1),
+    reductionPercent: z.number().positive().max(100),
+    reps: range,
+    /** Must be 0: the brief forbids rest between a working set and its drop. */
+    restBeforeDropSeconds: z
+      .number()
+      .int()
+      .default(0)
+      .refine((v) => v === 0, 'a drop set starts immediately: restBeforeDropSeconds must be 0'),
+    rir: rirRange,
+  })
+  .strict();
+
+const intervalSegmentJson = z
+  .object({
+    seconds: z.number().int().positive(),
+    label: z.string().min(1),
+    rpe: rirRange,
+  })
+  .strict();
+
+/** Warm-up, `cycles` x (work + recover), cool-down. Requires `entryStyle: "intervals"`. */
+export const programIntervalsSchema = z
+  .object({
+    warmUpSeconds: z.number().int().nonnegative(),
+    cycles: z.number().int().positive(),
+    work: intervalSegmentJson,
+    recover: intervalSegmentJson,
+    coolDownSeconds: z.number().int().nonnegative(),
+  })
+  .strict();
+
 export const programExerciseSchema = z
   .object({
     exercise: z.string().min(1),
@@ -44,8 +97,14 @@ export const programExerciseSchema = z
     /** Target reps in reserve during full-volume weeks; a phase may override it. */
     rir: rirRange.nullable().default(null),
     loadStep: loadStepNameSchema.nullable().default(null),
-    /** Non-working ramp sets offered before the working sets. */
+    /** Non-working ramp sets offered before the working sets (count only; older programs). */
     rampSets: z.number().int().nonnegative().default(0),
+    /** Prescribed ramp sets with reps and % of working weight; the count is its length. */
+    ramp: z.array(programRampStepSchema).min(1).max(20).optional(),
+    /** Rest timer after the last ramp set. No timer runs between ramp sets. */
+    rampRestSeconds: z.number().int().nonnegative().optional(),
+    dropSet: programDropSetSchema.optional(),
+    intervals: programIntervalsSchema.optional(),
     entryStyle: entryStyleSchema.default('reps'),
     perSide: z.boolean().default(false),
     optional: z.boolean().default(false),
@@ -57,7 +116,40 @@ export const programExerciseSchema = z
     alternatives: z.array(z.string().min(1)).default([]),
   })
   .strict()
-  .refine((e) => e.reps != null || e.seconds != null, 'an exercise needs `reps` or `seconds`');
+  .refine(
+    (e) => e.reps != null || e.seconds != null || e.intervals != null,
+    'an exercise needs `reps`, `seconds` or `intervals`',
+  )
+  .superRefine((e, ctx) => {
+    if (e.ramp != null && e.rampSets !== 0 && e.rampSets !== e.ramp.length) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['rampSets'],
+        message: '`rampSets` must be omitted (or equal ramp.length) when `ramp` is given',
+      });
+    }
+    if (e.rampRestSeconds != null && e.ramp == null && e.rampSets === 0) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['rampRestSeconds'],
+        message: '`rampRestSeconds` needs `ramp` or `rampSets`',
+      });
+    }
+    if (e.dropSet != null && e.dropSet.setNumber > e.sets) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['dropSet', 'setNumber'],
+        message: `dropSet.setNumber ${e.dropSet.setNumber} exceeds the ${e.sets} working sets`,
+      });
+    }
+    if ((e.intervals != null) !== (e.entryStyle === 'intervals')) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['intervals'],
+        message: '`intervals` and `entryStyle: "intervals"` must be used together',
+      });
+    }
+  });
 
 export const programBlockSchema = z
   .object({
@@ -134,6 +226,11 @@ export const programDefinitionSchema = z
      * other's history.
      */
     idPrefix: z.string().min(1),
+    /** Optional fixed start (yyyy-MM-dd) used when a plan is created, if it is not in the past. */
+    startDate: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, 'startDate must be yyyy-MM-dd')
+      .optional(),
     timing: z
       .object({
         secondsPerRep: z.number().positive().optional(),
@@ -183,6 +280,21 @@ export const programDefinitionSchema = z
         ),
       );
     }
+    const weekCount = program.weeks.reduce((sum, week) => sum + (week.repeat ?? 1), 0);
+    program.days.forEach((day, d) =>
+      day.blocks.forEach((block, b) =>
+        block.exercises.forEach((exercise, e) => {
+          const late = exercise.dropSet?.weeks.filter((w) => w > weekCount) ?? [];
+          if (late.length > 0) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['days', d, 'blocks', b, 'exercises', e, 'dropSet', 'weeks'],
+              message: `drop-set weeks ${late.join(', ')} are beyond the ${weekCount}-week schedule`,
+            });
+          }
+        }),
+      ),
+    );
     const dayTypes = program.days.map((d) => d.dayType);
     if (new Set(dayTypes).size !== dayTypes.length) {
       ctx.addIssue({ code: 'custom', path: ['days'], message: 'each dayType may appear once' });
@@ -193,3 +305,5 @@ export type ProgramDefinitionJson = z.infer<typeof programDefinitionSchema>;
 export type ProgramBlockJson = z.infer<typeof programBlockSchema>;
 export type ProgramExerciseJson = z.infer<typeof programExerciseSchema>;
 export type ProgramWeekJson = z.infer<typeof programWeekSchema>;
+export type ProgramDropSetJson = z.infer<typeof programDropSetSchema>;
+export type ProgramIntervalsJson = z.infer<typeof programIntervalsSchema>;

@@ -42,6 +42,7 @@ object SnapshotParser {
             closed = closed,
             alerts = json.obj("alerts")?.let { Alerts(it.optBoolean("notifications", true), it.optBoolean("exact", true)) } ?: Alerts(),
             legacy = legacy,
+            pendingDrop = if (v2) json.nullableString("pendingDrop") else null,
         )
     }
 
@@ -114,8 +115,28 @@ object SnapshotParser {
                 completed = actual.optBoolean("completed"), reps = actual.numberOrNull("reps"),
                 repsLeft = actual.numberOrNull("repsLeft"), repsRight = actual.numberOrNull("repsRight"),
                 weight = actual.numberOrNull("weight"),
+                durationLeft = actual.numberOrNull("durationLeft"), durationRight = actual.numberOrNull("durationRight"),
+                dropReps = actual.numberOrNull("dropReps"), dropWeight = actual.numberOrNull("dropWeight"),
+                dropCompleted = actual.optBoolean("dropCompleted"), durationSeconds = actual.numberOrNull("durationSeconds"),
+                avgHeartRate = actual.numberOrNull("avgHeartRate"), maxHeartRate = actual.numberOrNull("maxHeartRate"),
             ),
+            ramp = json.obj("ramp")?.let { RampPlan(if (it.isNull("reps")) null else it.optInt("reps"), it.numberOrNull("percent"), it.nullableString("note"), it.numberOrNull("weight")) },
+            drop = json.obj("drop")?.let {
+                DropPlan(it.optInt("drops", 1), it.optDouble("reductionPercent", 25.0), it.optInt("repsLow"), it.optInt("repsHigh"),
+                    it.optDouble("targetRir", 0.0), it.numberOrNull("weight"))
+            },
+            timed = json.obj("timed")?.let { TimedPlan(it.numberOrNull("low")?.toInt(), it.numberOrNull("high")?.toInt()) },
+            intervals = json.obj("intervals")?.let(::intervalPlan),
         )
+    }
+
+    private fun intervalPlan(json: JSONObject): IntervalPlan? {
+        fun segment(key: String) = json.obj(key)?.let {
+            IntervalPlan.Segment(it.optInt("seconds"), it.optString("label"), it.optDouble("rpeLow", 0.0), it.optDouble("rpeHigh", 0.0))
+        }
+        val work = segment("work") ?: return null
+        val recover = segment("recover") ?: return null
+        return IntervalPlan(json.optInt("warmUpSeconds"), json.optInt("cycles", 1).coerceAtLeast(1), work, recover, json.optInt("coolDownSeconds"))
     }
 
     private fun next(json: JSONObject) = NextUp(
@@ -171,6 +192,7 @@ object SnapshotParser {
 
     private fun peer(json: JSONObject) = Peer(
         protocol = if (json.has("protocol") && !json.isNull("protocol")) json.optInt("protocol") else null,
+        ext = json.optBoolean("ext"),
         phoneVersion = json.nullableString("phoneVersion"), watchVersion = json.nullableString("watchVersion"),
         updatePairKey = json.nullableString("updatePairKey"), updateTarget = json.nullableString("updateTarget"),
     )

@@ -170,6 +170,22 @@ describe('Android rest alerts', () => {
       },
     });
     expect(location.hash).toBe('#/workout/s1');
+    // Interval-walk transition alerts (71100+) open the workout too; unrelated ids do not.
+    location.hash = original;
+    callback({
+      notification: {
+        id: 71104,
+        extra: { url: `${location.origin}${location.pathname}#/workout/walk` },
+      },
+    });
+    expect(location.hash).toBe('#/workout/walk');
+    callback({
+      notification: {
+        id: 71500,
+        extra: { url: `${location.origin}${location.pathname}#/workout/other` },
+      },
+    });
+    expect(location.hash).toBe('#/workout/walk');
     stop();
     await vi.waitFor(() => expect(remove).toHaveBeenCalledTimes(1));
     location.hash = original;

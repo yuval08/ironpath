@@ -95,7 +95,7 @@ it('exports JSON through the existing share flow', async () => {
   expect(body).toMatchObject({
     format: 'ironpath-diagnostics',
     version: 1,
-    phone: { versionCode: 7, protocols: [1, 2] },
+    phone: { versionCode: 7, protocols: [1, 2, 3] },
     watch: { versionName: '0.5.0', versionCode: 5, lastRetrievedAt: event.at },
     compat: { sharedMode: true },
     events: [event],

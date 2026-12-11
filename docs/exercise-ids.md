@@ -1,4 +1,4 @@
-# Supported exercise IDs — 1.0.1
+# Supported exercise IDs — 1.2.0
 
 Use these exact IDs in plan JSON `exercise`, `alternatives`, `warmUp.exerciseId`,
 and `keyLifts` references. Display names are not identifiers.
@@ -16,6 +16,10 @@ assistance-machine counterweights are a different input model.
 
 ## Canonical library
 
+New in 1.2.0 (Phase 4): seated cable row, decline bench lying knee raise, controlled
+back extension, side plank (`timePerSide`), and Japanese interval walking (`intervals`
+entry style).
+
 New in 1.0.1: incline barbell bench press, underhand lat pulldown, bent-over barbell
 row, dumbbell biceps curl, triceps pushdown (bar/handle), cable chest fly, shoulder
 six-ways, dumbbell hammer curl, and overhead cable triceps extension.
@@ -24,6 +28,7 @@ six-ways, dumbbell hammer curl, and overhead cable triceps extension.
 | ---------------------------------- | -------------------------------------------- |
 | `ankle-rock`                       | Knee-Over-Toe Ankle Rock                     |
 | `arm-circles`                      | Arm Circles                                  |
+| `back-extension`                   | Controlled Back Extension                    |
 | `backward-floor-walk`              | Backward Floor Walk (Supported)              |
 | `backward-treadmill-walk`          | Backward Treadmill Walk                      |
 | `band-assisted-pull-up`            | Band-Assisted Pull-Up                        |
@@ -47,6 +52,7 @@ six-ways, dumbbell hammer curl, and overhead cable triceps extension.
 | `chin-up`                          | Chin-Up                                      |
 | `couch-stretch`                    | Hip Flexor Couch Stretch                     |
 | `dead-hang`                        | Dead Hang                                    |
+| `decline-knee-raise`               | Decline Bench Lying Knee Raise               |
 | `decline-push-up`                  | Decline Push-Up                              |
 | `deep-squat-hold`                  | Supported Deep Squat Hold                    |
 | `dumbbell-biceps-curl`             | Dumbbell Biceps Curl                         |
@@ -64,6 +70,7 @@ six-ways, dumbbell hammer curl, and overhead cable triceps extension.
 | `incline-dumbbell-press`           | Incline Dumbbell Press                       |
 | `incline-smith-press`              | Incline Smith Machine Press                  |
 | `inverted-row`                     | Inverted Row                                 |
+| `japanese-interval-walk`           | Japanese Interval Walking                    |
 | `kickstand-rdl`                    | Kickstand Romanian Deadlift (Supported)      |
 | `leg-extension`                    | Leg Extension                                |
 | `leg-press`                        | Leg Press                                    |
@@ -82,10 +89,12 @@ six-ways, dumbbell hammer curl, and overhead cable triceps extension.
 | `rope-triceps-pressdown`           | Rope Triceps Pressdown                       |
 | `scapular-pull-up`                 | Scapular Pull-Up                             |
 | `scapular-push-up`                 | Scapular Push-Up                             |
+| `seated-cable-row`                 | Seated Cable Row                             |
 | `seated-dumbbell-shoulder-press`   | Seated Dumbbell Shoulder Press               |
 | `seated-leg-curl`                  | Seated Leg Curl                              |
 | `shoulder-car`                     | Shoulder CAR (Controlled Articular Rotation) |
 | `shoulder-six-ways`                | Shoulder Six-Ways                            |
+| `side-plank`                       | Side Plank                                   |
 | `single-leg-balance`               | Single-Leg Balance                           |
 | `single-leg-reach`                 | Single-Leg Reach                             |
 | `sl-rdl-bodyweight`                | Bodyweight Single-Leg Romanian Deadlift      |

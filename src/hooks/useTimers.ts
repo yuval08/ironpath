@@ -184,3 +184,48 @@ function playBeep(): void {
     /* audio is best-effort only */
   }
 }
+
+/* ---- interval transitions (Phase 4 interval walking) ---- */
+
+/**
+ * The current wall-clock time, refreshed every `periodMs` while `active` and
+ * immediately when a suspended page becomes visible again.
+ */
+export function useWallClock(active: boolean, periodMs = 250): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const tick = () => setNow(Date.now());
+    tick();
+    if (!active) return undefined;
+    const id = window.setInterval(tick, periodMs);
+    document.addEventListener('visibilitychange', tick);
+    window.addEventListener('focus', tick);
+    window.addEventListener('pageshow', tick);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', tick);
+      window.removeEventListener('focus', tick);
+      window.removeEventListener('pageshow', tick);
+    };
+  }, [active, periodMs]);
+  return now;
+}
+
+/** Unlock alert audio; call from the Start/Resume button's user gesture. */
+export function primeAlertAudio(): void {
+  prepareRestAudio();
+}
+
+/** One segment-change cue: a longer double buzz than the rest alert, plus the beep. */
+export function playTransitionAlert({
+  vibrate,
+  sound,
+}: {
+  vibrate: boolean;
+  sound: boolean;
+}): void {
+  if (vibrate && typeof navigator !== 'undefined' && navigator.vibrate) {
+    navigator.vibrate([300, 120, 300]);
+  }
+  if (sound) playBeep();
+}

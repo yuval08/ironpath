@@ -198,3 +198,32 @@ Every signature in the design is kept exactly. This file lists only what the des
 | `NextUp` | `label(step)` |
 | `RestRules` | `Result` |
 | `RestEffects` | `NONE` |
+
+## Protocol 3 (Phase 4, watch 0.7.0 / phone 1.2.0)
+
+Additive on top of v2: same envelope (`version: 2`) and paths. Old peers keep working.
+
+- **Negotiation.** `hello.protocols` is `[1,2,3]`. The feature list is unchanged, because v2 peers reject
+  unknown feature names but accept any protocol number 1..99. `WorkStore.extHello(hello)` = shared v2
+  hello that also lists 3. The watch view shows it as `peer.ext`.
+- **Snapshot steps** may carry `ramp`, `drop`, `timed` and `intervals` (see `watchStepExtShape` in
+  `src/watch/protocol.ts`). A step's `actual` may add the extension fields that step needs
+  (`MutationRules.EXT_FIELDS`: `durationSeconds`, `durationLeft/Right`, `drop*`, `avg/maxHeartRate`).
+  - Phone JS always builds them. `WorkStore.publish` strips them (`downgradeSnapshot`) when the selected
+    watch's hello lacks 3. It also marks `timePerSide`/`intervals` steps unsupported and drops
+    extension fields from reviews, so a 0.5/0.6 watch never sees an unknown key.
+  - Ramp sets: `restAfter` on the LAST ramp step is `rampRestSeconds` (no rest between ramp sets). This
+    holds for v2 watches too.
+- **Mutations** may name extension fields. On the watch, `sparse()` accepts one only when the projected
+  step's `actual` has it. Otherwise it throws `SyncError("legacy")`, so an older phone never gets one.
+  `drop*` map to `SetResult.drops[0]` on the phone (`applySetFields`). An undone single drop removes
+  `drops`.
+- **Drop sets.** `logSet` on a step with an unlogged drop starts no rest. A running rest is skipped,
+  as with zero rest. `logDrop(setId, expected, changes, …)` sends an `edit` with
+  `dropCompleted:true` and starts the set's `restAfter`. Undo cancels that rest. `inspect().pendingDrop`
+  is the set id of the completed working set whose drop comes next, or null.
+- **Heart rate.** New packet `heartRate` (watch→phone, `/work/v2`). It is not durable and gets no ACK.
+  `WorkClient.sendHeartRate` sends it only to a phone whose hello lists 3. The phone keeps the latest
+  as `inspect().heartRate = {sample, receivedAtWall, peer}`. JS reads it with
+  `watchHeartRate(sessionId?, setId?)` in `src/watch/transport.ts`. The walk's final avg/max travel in
+  the completing mutation (`avgHeartRate`/`maxHeartRate`).

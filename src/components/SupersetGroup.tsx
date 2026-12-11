@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { exerciseName } from '@/data/exercises';
+import { finishedWorkingSets } from '@/utils/gymExecution';
 import { ExerciseCard } from './ExerciseCard';
 import type {
   BandLabels,
@@ -95,6 +96,24 @@ export function SupersetGroup({
       ? ` · rest ${groupRest} s after ${members.length === 2 ? 'both' : `all ${members.length}`}`
       : '';
 
+  /**
+   * Group rest belongs to the end of a ROUND, not to a slot: it starts once every
+   * member that has a set in this round has finished it (drop included). A member
+   * with fewer sets drops out of the later rounds, so the longer member's extra
+   * sets each rest on their own; mid-round there is no timer at all, only the
+   * transition to the next slot.
+   */
+  const restAfter = (index: number, next: ExerciseResult): number => {
+    const round = finishedWorkingSets(next);
+    if (round === 0) return 0;
+    const roundDone = members.every((member, i) => {
+      if (i === index || member.result.skippedReason) return true;
+      const sets = member.result.sets.filter((s) => !s.isWarmUp).length;
+      return sets < round || finishedWorkingSets(member.result) >= round;
+    });
+    return roundDone ? groupRest : 0;
+  };
+
   return (
     <div className="superset">
       <div className="block-head">
@@ -135,6 +154,7 @@ export function SupersetGroup({
                 // an auto-advance would collapse it out of sight the moment it appeared.
                 setHintFor(completed && next && !autoAdvance ? member.prescription.id : null);
               }}
+              restAfter={(next) => restAfter(index, next)}
               onToggleExpand={() => onToggleExpand(member.prescription.id)}
               onChange={onChange}
               onRest={onRest}

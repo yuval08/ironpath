@@ -153,3 +153,21 @@ it('accepts an edit made before the live query first resolves when seeded', asyn
   await settle();
   expect((await getSession(session.id))!.sessionNotes).toBe('early');
 });
+
+it('commits schema v8 set fields (drops, per-side holds) like any other set field', async () => {
+  await phone((draft) => {
+    Object.assign(draft.results[0]!.sets[0]!, {
+      completed: true,
+      drops: [{ weight: 45, reps: null, rir: null, completed: false }],
+      durationLeft: 40,
+      durationRight: 35,
+    });
+  });
+  await settle();
+  await phone((draft) => void (draft.results[0]!.sets[0]!.drops![0]!.completed = true));
+  await settle();
+  const stored = (await getSession(session.id))!.results[0]!.sets[0]!;
+  expect(stored).toMatchObject({ completed: true, durationLeft: 40, durationRight: 35 });
+  expect(stored.drops).toEqual([{ weight: 45, reps: null, rir: null, completed: true }]);
+  expect(options.onError).not.toHaveBeenCalled();
+});

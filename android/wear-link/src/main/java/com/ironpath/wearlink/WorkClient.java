@@ -91,6 +91,24 @@ public final class WorkClient {
             return false;
         }
     }
+    /**
+     * Watch: streams one live heart-rate sample (heartRateSchema) to the phone of the saved workout. Not durable: a
+     * lost sample is replaced by the next. Only sent when that phone's hello lists protocol 3, since older phones
+     * cannot decode the packet. Returns false when nothing was sent. Never throws.
+     */
+    public static boolean sendHeartRate(Context context, JSONObject sample) {
+        try {
+            String peer;
+            JSONObject hello;
+            try (WorkStore store = new WorkStore(context)) { peer = store.state("watchPeer"); hello = store.peerHello(peer); }
+            if (peer == null || hello == null || !WorkStore.extHello(hello.getJSONObject("hello"))) return false;
+            send(context, peer, new WorkProtocol(2, java.util.UUID.randomUUID().toString(), "heartRate", sample));
+            return true;
+        } catch (Exception error) {
+            Log.d("IronpathWork", "Heart rate sample not sent", error);
+            return false;
+        }
+    }
     /** Watch: applies a phone diagConfig. */
     static void applyDiagConfig(Context context, WorkProtocol packet) {
         Diagnostics.setDebug(context, packet.body.optBoolean("debug", Diagnostics.DEFAULT_DEBUG), "phone");
@@ -312,7 +330,7 @@ public final class WorkClient {
         else if (WorkStore.sharedHello(hello)) reason = "ok";
         else if (hello != null) reason = "watchUpdateRequired";
         else reason = v2Nodes.contains(id) ? "helloPending" : "watchUpdateRequired";
-        return new JSONObject().put("phoneProtocols", new JSONArray().put(1).put(2))
+        return new JSONObject().put("phoneProtocols", new JSONArray().put(1).put(2).put(WorkStore.PROTOCOL_EXT))
             .put("peer", peer == null ? JSONObject.NULL : peer).put("sharedMode", reason.equals("ok")).put("reason", reason);
     }
     private static java.util.Set<Node> reachable(Context context, String capability) throws Exception {

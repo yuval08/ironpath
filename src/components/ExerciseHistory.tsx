@@ -3,6 +3,32 @@ import { bandName } from '@/utils/doubleProgression';
 import type { BandLabels, PerformanceSnapshot } from '@/utils/doubleProgression';
 import type { SetResult } from '@/types';
 
+/** "40 s / side", "40 s L · 35 s R" or "40 s"; null when the set was not timed. */
+function durationPart(set: SetResult): string | null {
+  const { durationLeft: left, durationRight: right } = set;
+  if (left != null || right != null) {
+    return left === right ? `${left} s / side` : `${left ?? '–'} s L · ${right ?? '–'} s R`;
+  }
+  return set.durationSeconds != null ? `${set.durationSeconds} s` : null;
+}
+
+/** "drop 45 lb × 10" per drop segment that was performed. */
+function dropPart(set: SetResult, weightUnit: string): string | null {
+  const done = (set.drops ?? []).filter((d) => d.completed);
+  if (!done.length) return null;
+  return done
+    .map((d) =>
+      [
+        'drop',
+        d.weight != null ? `${d.weight} ${weightUnit}` : null,
+        d.reps != null ? `× ${d.reps}` : null,
+      ]
+        .filter(Boolean)
+        .join(' '),
+    )
+    .join(', ');
+}
+
 function setLine(set: SetResult, weightUnit: string, bandLabels?: BandLabels): string {
   const parts: string[] = [];
   if (set.weight != null) parts.push(`${set.weight} ${weightUnit}`);
@@ -18,7 +44,11 @@ function setLine(set: SetResult, weightUnit: string, bandLabels?: BandLabels): s
         ? `${set.reps}`
         : null;
   if (reps != null) parts.push(parts.length ? `× ${reps}` : `${reps} reps`);
+  const duration = durationPart(set);
+  if (duration != null && reps == null) parts.push(parts.length ? `× ${duration}` : duration);
   if (set.rir != null) parts.push(`RIR ${set.rir}`);
+  const drop = dropPart(set, weightUnit);
+  if (drop) parts.push(`+ ${drop}`);
   return parts.join(' ') || '—';
 }
 

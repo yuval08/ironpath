@@ -135,6 +135,16 @@ describe('recommendationFor', () => {
   it('falls back to adding reps', () => {
     expect(recommendationFor('inverted-row').kind).toBe('reps');
   });
+
+  it('adds 5 s to a side plank hold', () => {
+    const rec = recommendationFor('side-plank');
+    expect(rec.kind).toBe('time');
+    expect(rec.text).toMatch(/5 seconds/);
+  });
+
+  it('honours a time progression on the prescription', () => {
+    expect(recommendationFor('inverted-row', 'time').kind).toBe('time');
+  });
 });
 
 describe('suggestStartWeight', () => {
@@ -407,6 +417,16 @@ describe('warm-up sets are invisible to the old heuristic too', () => {
       ],
       { plannedSets: 1 },
     );
+    expect(isSuccessfulResult(result)).toBe(true);
+  });
+});
+
+describe('Phase 4 drop segments', () => {
+  it('a drop’s reps never decide a clean session', () => {
+    const result = makeResult('back-extension', [
+      { reps: 12, rpe: 6 },
+      { reps: 12, rpe: 6, drops: [{ weight: null, reps: 30, rir: 0, completed: true }] },
+    ]);
     expect(isSuccessfulResult(result)).toBe(true);
   });
 });

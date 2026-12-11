@@ -154,6 +154,14 @@ export const MIGRATIONS: RecordMigration[] = [
             debugLogging: row.debugLogging ?? true,
           },
   },
+  {
+    // Every v8 field (ramp plans, drop sets, intervals, per-side durations, heart
+    // rate, body composition) is optional, so existing rows are already valid v8.
+    to: 8,
+    describe:
+      'Phase 4: full-body/cardio day slots, ramp plans, drop sets, intervals, body composition',
+    migrate: (row) => row,
+  },
 ];
 
 export function migrateRecord<T extends { schemaVersion?: number }>(row: T): T {

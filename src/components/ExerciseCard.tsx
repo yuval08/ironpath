@@ -16,13 +16,36 @@ import { ExerciseOptionsSheet, hasExerciseOptions } from './ExerciseOptionsSheet
 import { HistoryLine } from './HistoryLine';
 import { ProgressionBanner } from './ProgressionBanner';
 import { BandPicker } from './BandPicker';
+import { IntervalWalkCard, isIntervalWalk } from './IntervalWalkCard';
 import { setHint } from '@/utils/doubleProgression';
+import {
+  completeDrop,
+  dropApplies,
+  dropLine,
+  dropRepsLabel,
+  dropWeight,
+  hasPendingDrop,
+  newDrops,
+  rampBaseWeight,
+  rampRestAfter,
+  rampStepLabel,
+  rampStepWeight,
+  exerciseFinished,
+  segmentFinished,
+} from '@/utils/gymExecution';
 import type {
   BandLabels,
   PerformanceSnapshot,
   ProgressionVerdict,
 } from '@/utils/doubleProgression';
-import type { BandResistance, ExercisePrescription, ExerciseResult, SetResult } from '@/types';
+import type {
+  BandResistance,
+  DropResult,
+  LoadType,
+  ExercisePrescription,
+  ExerciseResult,
+  SetResult,
+} from '@/types';
 
 interface Props {
   prescription: ExercisePrescription;
@@ -51,7 +74,37 @@ interface Props {
   straightRestSeconds?: number | null;
   /** Shown after a set when another superset slot comes next instead of rest. */
   nextHint?: string | null;
+  /**
+   * Called when a working set and any drop it carries are finished. `completed`
+   * is false when one is un-ticked again.
+   */
   onSetToggled?: (completed: boolean) => void;
+  /**
+   * Rest to start once a working segment is finished. A superset supplies its own
+   * (group rest after the round, none mid-round); straight exercises use the
+   * prescription.
+   */
+  restAfter?: (next: ExerciseResult) => number;
+}
+
+/** A drop segment shown through the normal set row: weight, reps and RIR. */
+function dropAsSet(parent: SetResult, drop: DropResult): SetResult {
+  return {
+    setNumber: parent.setNumber,
+    reps: drop.reps,
+    repsLeft: null,
+    repsRight: null,
+    weight: drop.weight,
+    durationSeconds: null,
+    distanceMeters: null,
+    treadmillMinutes: null,
+    treadmillSpeed: null,
+    treadmillIncline: null,
+    rpe: null,
+    rir: drop.rir,
+    completed: drop.completed,
+    isWarmUp: false,
+  };
 }
 
 /** Hypertrophy work is prescribed in RIR; the resilience block still logs RPE. */
@@ -79,6 +132,7 @@ export function ExerciseCard({
   straightRestSeconds = null,
   nextHint = null,
   onSetToggled,
+  restAfter,
 }: Props) {
   const [optionsOpen, setOptionsOpen] = useState(false);
   const activeId = result.substitutionExerciseId ?? result.exerciseId;
@@ -92,6 +146,7 @@ export function ExerciseCard({
   const ramp = result.sets.filter((s) => s.isWarmUp);
   const working = result.sets.filter((s) => !s.isWarmUp);
   const doneCount = working.filter((s) => s.completed).length;
+  const finished = exerciseFinished(result);
   const straightFrom = pairedRounds != null && working.length > pairedRounds ? pairedRounds : null;
 
   const withSets = (sets: SetResult[]): ExerciseResult => {
@@ -99,7 +154,8 @@ export function ExerciseCard({
     return {
       ...result,
       sets,
-      completed: workingSets.length > 0 && workingSets.every((s) => s.completed),
+      // An owed drop keeps the exercise open, so nothing collapses the card under it.
+      completed: workingSets.length > 0 && workingSets.every(segmentFinished),
     };
   };
 
@@ -107,45 +163,108 @@ export function ExerciseCard({
     onChange(withSets(result.sets.map((s, i) => (i === index ? next : s))));
   };
 
-  const completeSet = (set: SetResult): SetResult => {
-    if (set.completed) return set;
-    const group = set.isWarmUp ? ramp : working;
-    const hint = setHint(previous, group.indexOf(set), set.isWarmUp);
+  const loadType = def?.loadType ?? 'bodyweight';
+  const increment = prescription.weightIncrement;
+  const { rampPlan, dropSet } = prescription;
+  const rampBase = rampPlan ? rampBaseWeight(result, previous) : null;
+
+  /** The prescribed ramp step as a set hint: planned reps and the ≈ weight. */
+  const rampHint = (index: number): SetResult | null => {
+    const step = rampPlan?.[index];
+    const last = setHint(previous, index, true);
+    if (!step) return last;
+    const weight = rampStepWeight(step, rampBase, increment);
     return {
-      ...acceptSetHints(set, hint, prescription.entryStyle, def?.loadType ?? 'bodyweight', effort),
+      ...(last ?? ramp[index]!),
+      reps: step.reps ?? last?.reps ?? null,
+      weight: weight ?? last?.weight ?? null,
       completed: true,
     };
+  };
+
+  const completeSet = (set: SetResult): SetResult => {
+    if (set.completed) return set;
+    const hint = set.isWarmUp
+      ? rampHint(ramp.indexOf(set))
+      : setHint(previous, working.indexOf(set), false);
+    return {
+      ...acceptSetHints(set, hint, prescription.entryStyle, loadType, effort),
+      completed: true,
+    };
+  };
+
+  /**
+   * A just-completed working set that this week's prescription extends with a drop
+   * gets its blank drop segment(s), prefilled at the reduced weight. `drops: []`
+   * means the user skipped it, so a re-tick never brings it back uninvited.
+   */
+  const attachDrop = (set: SetResult, workingIndex: number): SetResult =>
+    dropSet && dropApplies(prescription, workingIndex) && set.drops === undefined
+      ? { ...set, drops: newDrops(set.weight, dropSet, increment) }
+      : set;
+
+  /** The working segment is over: walk the superset and start the rest it earns. */
+  const segmentDone = (next: ExerciseResult, workingIndex: number) => {
+    onSetToggled?.(true);
+    // `restSeconds === 0` is the program's way of saying "go straight to the next
+    // slot"; the superset hint takes the place of the timer there.
+    const seconds = restAfter
+      ? restAfter(next)
+      : straightFrom != null && workingIndex >= straightFrom && straightRestSeconds != null
+        ? straightRestSeconds
+        : prescription.restSeconds;
+    if (seconds > 0) onRest(seconds);
   };
 
   const toggleSet = (index: number) => {
     const current = result.sets[index];
     if (!current) return;
     const completed = !current.completed;
-    onChange(
-      withSets(
-        result.sets.map((s, i) =>
-          i === index ? (completed ? completeSet(s) : { ...s, completed: false }) : s,
-        ),
-      ),
-    );
-    // A ramp set is a plate change, not a working effort — no rest, and no cue
-    // to move on to the next superset slot.
-    if (current.isWarmUp) return;
-    onSetToggled?.(completed);
-    if (!completed) return;
-    // `restSeconds === 0` is the program's way of saying "go straight to the next
-    // slot"; the superset hint takes the place of the timer there.
-    const workingIndex = working.findIndex((s) => s.setNumber === current.setNumber);
-    const seconds =
-      straightFrom != null && workingIndex >= straightFrom && straightRestSeconds != null
-        ? straightRestSeconds
-        : prescription.restSeconds;
-    if (seconds > 0) onRest(seconds);
+    const workingIndex = working.indexOf(current);
+    let updated = completed ? completeSet(current) : { ...current, completed: false };
+    if (completed && !current.isWarmUp) updated = attachDrop(updated, workingIndex);
+    const sets = result.sets.map((s, i) => (i === index ? updated : s));
+    const next = withSets(sets);
+    onChange(next);
+    if (current.isWarmUp) {
+      // Ramp sets are plate changes, not working efforts: no timer between them and
+      // no cue to move to the next superset slot. Only the LAST one starts the short
+      // rest before working set 1.
+      const seconds = completed ? rampRestAfter(prescription, sets) : 0;
+      if (seconds > 0) onRest(seconds);
+      return;
+    }
+    if (!completed) {
+      onSetToggled?.(false);
+      return;
+    }
+    // A drop follows with no rest at all: the drop row is the next thing to do.
+    if (hasPendingDrop(updated)) return;
+    segmentDone(next, workingIndex);
+  };
+
+  const updateDrops = (index: number, drops: DropResult[], finishedNow: boolean) => {
+    const parent = result.sets[index];
+    if (!parent) return;
+    const sets = result.sets.map((s, i) => (i === index ? { ...parent, drops } : s));
+    const next = withSets(sets);
+    onChange(next);
+    const before = segmentFinished(parent);
+    const after = segmentFinished(sets[index]!);
+    if (!finishedNow || before === after) return;
+    if (after) segmentDone(next, working.indexOf(parent));
+    else onSetToggled?.(false);
   };
 
   const markComplete = () => {
     // Only the working sets — a skipped ramp set must not read as "done".
-    onChange(withSets(result.sets.map((s) => (s.isWarmUp ? s : completeSet(s)))));
+    onChange(
+      withSets(
+        result.sets.map((s) =>
+          s.isWarmUp || s.completed ? s : attachDrop(completeSet(s), working.indexOf(s)),
+        ),
+      ),
+    );
   };
 
   /** Prefills THIS session's open sets. Never touches the session it was derived from. */
@@ -176,7 +295,7 @@ export function ExerciseCard({
 
   return (
     <div
-      className={`exercise-card ${isCurrent ? 'current' : ''} ${result.completed ? 'done' : ''}`}
+      className={`exercise-card ${isCurrent ? 'current' : ''} ${finished ? 'done' : ''}`}
       id={`ex-${prescription.id}`}
     >
       <button className="exercise-head" onClick={onToggleExpand} aria-expanded={expanded}>
@@ -195,7 +314,7 @@ export function ExerciseCard({
         </div>
         {result.skippedReason ? (
           <span className="pill">Skipped</span>
-        ) : result.completed ? (
+        ) : finished ? (
           <span className="pill green">
             <Check size={12} /> Done
           </span>
@@ -206,7 +325,41 @@ export function ExerciseCard({
         )}
       </button>
 
-      {expanded && (
+      {/* Interval walking (Phase 4): its own timer + log replaces the set rows. It
+          stays mounted while collapsed so transitions, alerts and the log keep running. */}
+      {isIntervalWalk(prescription) && (
+        <div className="exercise-body" hidden={!expanded}>
+          {prescription.notes && <p className="muted tiny">{prescription.notes}</p>}
+          <IntervalWalkCard
+            prescription={prescription}
+            result={result}
+            weightUnit={weightUnit}
+            onChange={onChange}
+            onFinished={() => onSetToggled?.(true)}
+          />
+          <div className="exercise-actions">
+            <button
+              className={`btn small ghost icon options-btn ${optionsSet ? 'has-values' : ''}`}
+              aria-label="More options — history, technique, pain, form, notes"
+              onClick={() => setOptionsOpen(true)}
+            >
+              <Plus size={16} />
+            </button>
+          </div>
+          <ExerciseOptionsSheet
+            open={optionsOpen}
+            onClose={() => setOptionsOpen(false)}
+            prescription={prescription}
+            result={result}
+            history={history}
+            weightUnit={weightUnit}
+            bandLabels={bandLabels}
+            onChange={onChange}
+          />
+        </div>
+      )}
+
+      {expanded && !isIntervalWalk(prescription) && (
         <div className="exercise-body">
           <HistoryLine
             prescription={prescription}
@@ -243,24 +396,44 @@ export function ExerciseCard({
 
           {ramp.length > 0 && (
             <div className="ramp-block">
-              <div className="ramp-label muted tiny">Ramp — not counted</div>
-              {ramp.map((set, i) => (
-                <SetRow
-                  key={`ramp-${set.setNumber}`}
-                  set={set}
-                  entryStyle={prescription.entryStyle}
-                  weightLabel={weightUnit}
-                  loadType={def?.loadType ?? 'bodyweight'}
-                  effort={effort}
-                  showLabels={i === 0}
-                  label={`R${i + 1}`}
-                  labelFull={`Ramp ${i + 1}`}
-                  hint={setHint(previous, i, true)}
-                  muted
-                  onChange={(next) => updateSet(result.sets.indexOf(set), next)}
-                  onToggle={() => toggleSet(result.sets.indexOf(set))}
-                />
-              ))}
+              <div className="ramp-label muted tiny">
+                Ramp — not counted
+                {prescription.rampRestSeconds
+                  ? ` · ${prescription.rampRestSeconds} s rest after the last`
+                  : ''}
+              </div>
+              {ramp.map((set, i) => {
+                const step = rampPlan?.[i];
+                return (
+                  <div key={`ramp-${set.setNumber}`}>
+                    {step?.note && <p className="muted tiny ramp-note">{step.note}</p>}
+                    <SetRow
+                      set={set}
+                      entryStyle={prescription.entryStyle}
+                      weightLabel={weightUnit}
+                      loadType={loadType}
+                      effort={effort}
+                      showLabels={i === 0}
+                      label={`R${i + 1}`}
+                      labelFull={`Ramp ${i + 1}`}
+                      caption={
+                        step
+                          ? rampStepLabel(
+                              step,
+                              rampStepWeight(step, rampBase, increment),
+                              weightUnit,
+                            )
+                          : null
+                      }
+                      hint={rampHint(i)}
+                      hintLabel={step ? 'planned' : undefined}
+                      muted
+                      onChange={(next) => updateSet(result.sets.indexOf(set), next)}
+                      onToggle={() => toggleSet(result.sets.indexOf(set))}
+                    />
+                  </div>
+                );
+              })}
             </div>
           )}
 
@@ -275,7 +448,7 @@ export function ExerciseCard({
                 set={set}
                 entryStyle={prescription.entryStyle}
                 weightLabel={weightUnit}
-                loadType={def?.loadType ?? 'bodyweight'}
+                loadType={loadType}
                 effort={effort}
                 showLabels={i === 0 && ramp.length === 0}
                 label={`${i + 1}`}
@@ -284,6 +457,43 @@ export function ExerciseCard({
                 onChange={(next) => updateSet(result.sets.indexOf(set), next)}
                 onToggle={() => toggleSet(result.sets.indexOf(set))}
               />
+              {dropSet && dropApplies(prescription, i) && (
+                <DropRows
+                  set={set}
+                  setLabel={`${i + 1}`}
+                  dropSet={dropSet}
+                  weightUnit={weightUnit}
+                  loadType={loadType}
+                  onDrops={(drops, finishedNow) =>
+                    updateDrops(result.sets.indexOf(set), drops, finishedNow)
+                  }
+                  suggestedWeight={dropWeight(set.weight, dropSet, increment)}
+                  onToggle={(k) =>
+                    updateDrops(
+                      result.sets.indexOf(set),
+                      completeDrop(
+                        // A drop owed from a watch-logged set arrives without a weight.
+                        (set.drops ?? []).map((d, j) =>
+                          j === 0 && d.weight == null && !d.completed
+                            ? { ...d, weight: dropWeight(set.weight, dropSet, increment) }
+                            : d,
+                        ),
+                        k,
+                        dropSet,
+                        increment,
+                      ),
+                      true,
+                    )
+                  }
+                  onRestore={() =>
+                    updateDrops(
+                      result.sets.indexOf(set),
+                      newDrops(set.weight, dropSet, increment),
+                      true,
+                    )
+                  }
+                />
+              )}
             </div>
           ))}
 
@@ -304,7 +514,7 @@ export function ExerciseCard({
                 <Timer size={14} /> Rest {prescription.restSeconds}s
               </button>
             )}
-            <button className="btn small" onClick={markComplete} disabled={result.completed}>
+            <button className="btn small" onClick={markComplete} disabled={finished}>
               <Check size={14} /> Complete all
             </button>
             <button
@@ -338,6 +548,96 @@ export function ExerciseCard({
             onChange={onChange}
           />
         </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The drop segment of one working set. Before the set is done it is a one-line
+ * preview; once the set is ticked the row(s) appear right under it with no rest in
+ * between, and the rest timer waits for the drop to be ticked or skipped.
+ */
+function DropRows({
+  set,
+  setLabel,
+  dropSet,
+  weightUnit,
+  loadType,
+  onDrops,
+  onToggle,
+  onRestore,
+  suggestedWeight = null,
+}: {
+  set: SetResult;
+  setLabel: string;
+  /** Reduced weight from the working set, shown when the drop row has none yet. */
+  suggestedWeight?: number | null;
+  dropSet: NonNullable<ExercisePrescription['dropSet']>;
+  weightUnit: string;
+  loadType: LoadType;
+  /** `finishedNow` marks an edit that can finish the segment (a skip), so rest may start. */
+  onDrops: (drops: DropResult[], finishedNow: boolean) => void;
+  onToggle: (k: number) => void;
+  onRestore: () => void;
+}) {
+  const target = `${dropRepsLabel(dropSet)} reps @ RIR ${dropSet.targetRir}`;
+  if (set.drops === undefined) {
+    return (
+      <div className="drop-preview muted tiny">
+        Then drop −{dropSet.reductionPercent}% · {target} · no rest before it
+      </div>
+    );
+  }
+  if (set.drops.length === 0) {
+    return (
+      <div className="drop-preview muted tiny">
+        Drop skipped ·{' '}
+        <button type="button" className="btn small ghost" onClick={onRestore}>
+          Undo
+        </button>
+      </div>
+    );
+  }
+  const drops = set.drops;
+  const pending = hasPendingDrop(set);
+  return (
+    <div className={`drop-block ${pending ? 'pending' : ''}`}>
+      <div className="drop-label tiny">
+        {pending ? 'Drop now — no rest' : 'Drop set'} · −{dropSet.reductionPercent}% · {target}
+      </div>
+      {drops.map((drop, k) => (
+        <SetRow
+          key={k}
+          set={dropAsSet(set, drop)}
+          entryStyle="reps"
+          weightLabel={weightUnit}
+          loadType={loadType}
+          effort="rir"
+          showLabels={false}
+          label="↓"
+          labelFull={`${setLabel} drop${drops.length > 1 ? ` ${k + 1}` : ''}`}
+          caption={
+            k === 0 && pending
+              ? dropLine(drop.weight ?? suggestedWeight, dropSet, weightUnit)
+              : null
+          }
+          className="drop"
+          onChange={(next) =>
+            onDrops(
+              drops.map((d, i) =>
+                i === k ? { ...d, weight: next.weight, reps: next.reps, rir: next.rir } : d,
+              ),
+              false,
+            )
+          }
+          onToggle={() => onToggle(k)}
+        />
+      ))}
+      {pending && (
+        <button type="button" className="btn small ghost" onClick={() => onDrops([], true)}>
+          Skip drop
+        </button>
       )}
     </div>
   );

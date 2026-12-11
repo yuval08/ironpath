@@ -13,6 +13,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
@@ -25,6 +26,7 @@ import com.ironpath.watch.ui.preview.DebugSeed
 import com.ironpath.watch.ui.preview.Samples
 import com.ironpath.watch.ui.theme.AmbientState
 import com.ironpath.watch.ui.theme.IronpathTheme
+import com.ironpath.watch.walk.HeartRatePermission
 import kotlinx.coroutines.launch
 
 /** Hosts the Compose app, ambient mode and permission launchers. Everything else lives in the ViewModel. */
@@ -63,10 +65,19 @@ class MainActivity : ComponentActivity() {
         val versionName = packageManager.getPackageInfo(packageName, 0).versionName ?: ""
         setContent {
             val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+            // Heart rate (BODY_SENSORS, or health.READ_HEART_RATE on Wear OS 6): asked before the first interval walk.
+            var heartRateResult by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
+            val heartRatePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+                heartRateResult?.invoke(granted); heartRateResult = null
+            }
             val platform = PlatformActions(
                 versionName = versionName,
                 requestNotifications = { requestNotifications { notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS) } },
                 openExactAlarmSettings = ::openExactAlarmSettings,
+                requestHeartRate = { done ->
+                    if (HeartRatePermission.granted(this)) done(true)
+                    else { heartRateResult = done; heartRatePermission.launch(HeartRatePermission.name) }
+                },
                 allowPrompts = demo == null,
             )
             IronpathTheme(ambient) {

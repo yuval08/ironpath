@@ -106,7 +106,8 @@ export interface WorkPacket {
     | 'status'
     | 'diagRequest'
     | 'diagChunk'
-    | 'diagConfig';
+    | 'diagConfig'
+    | 'heartRate';
   body: unknown;
 }
 
@@ -139,7 +140,14 @@ export function canonical(value: unknown): string {
 /* ------------------------------------------------------------------ */
 
 export const WATCH_PROTOCOL_V2 = 2;
-export const WATCH_PROTOCOLS = [1, 2] as const;
+/**
+ * Phase 4 extension level, advertised in `hello.protocols` next to 1 and 2. Packets keep envelope
+ * version 2 on /work/v2; a peer listing 3 also accepts the optional step extensions, the extension
+ * set fields and the `heartRate` packet. Older peers accept any protocol number 1..99, so the
+ * extra entry never breaks a v2 pair.
+ */
+export const WATCH_PROTOCOL_EXT = 3;
+export const WATCH_PROTOCOLS = [1, 2, 3] as const;
 export const WATCH_MAX_MUTATION_BYTES = 8 * 1024;
 export const WATCH_MAX_REST_BYTES = 4 * 1024;
 export const WATCH_SET_FIELDS = [
@@ -152,6 +160,40 @@ export const WATCH_SET_FIELDS = [
   'rir',
 ] as const;
 export type WatchSetField = (typeof WATCH_SET_FIELDS)[number];
+/**
+ * Extension set fields (protocol 3). They appear in a step's `actual` only when the step needs
+ * them, and in mutations only for such steps. `drop*` map to `SetResult.drops[0]`.
+ */
+export const WATCH_EXT_FIELDS = [
+  'durationSeconds',
+  'durationLeft',
+  'durationRight',
+  'dropWeight',
+  'dropReps',
+  'dropRir',
+  'dropCompleted',
+  'avgHeartRate',
+  'maxHeartRate',
+] as const;
+export type WatchExtField = (typeof WATCH_EXT_FIELDS)[number];
+export const WATCH_ALL_FIELDS = [...WATCH_SET_FIELDS, ...WATCH_EXT_FIELDS] as const;
+export type WatchAnyField = (typeof WATCH_ALL_FIELDS)[number];
+const bpm = z.number().finite().min(0).max(300).nullable();
+/** Full base state plus any extension fields (all optional). */
+export const watchSetStateExtSchema = watchSetStateSchema
+  .extend({
+    durationSeconds: metric.optional(),
+    durationLeft: metric.optional(),
+    durationRight: metric.optional(),
+    dropWeight: metric.optional(),
+    dropReps: metric.optional(),
+    dropRir: z.number().finite().min(0).max(100).nullable().optional(),
+    dropCompleted: z.boolean().optional(),
+    avgHeartRate: bpm.optional(),
+    maxHeartRate: bpm.optional(),
+  })
+  .strict();
+export type WatchSetStateExt = z.infer<typeof watchSetStateExtSchema>;
 export const RESULT_CODES = [
   'ok',
   'noop',
@@ -180,13 +222,13 @@ const fieldValue = z.union([z.boolean(), metric]);
 /** Every field the op changed; `conflict` marks the ones that raced. */
 const reviewField = z
   .object({
-    field: z.enum(WATCH_SET_FIELDS),
+    field: z.enum(WATCH_ALL_FIELDS),
     phone: fieldValue,
     requested: fieldValue,
     conflict: z.boolean(),
   })
   .strict();
-const sparseState = watchSetStateSchema.partial().strict();
+const sparseState = watchSetStateExtSchema.partial().strict();
 
 export const helloSchema = z
   .object({
@@ -201,12 +243,66 @@ export const helloSchema = z
   .strict();
 export type Hello = z.infer<typeof helloSchema>;
 
+const intervalSegmentWire = z
+  .object({
+    seconds: z.number().int().min(1).max(86_400),
+    label: z.string().max(40),
+    rpeLow: z.number().finite().min(0).max(10),
+    rpeHigh: z.number().finite().min(0).max(10),
+  })
+  .strict();
+/** Protocol 3 step extensions; each is present only on steps that need it. */
+export const watchStepExtShape = {
+  /** Ramp (warm-up) set prescription; `weight` is the suggested load. */
+  ramp: z
+    .object({
+      reps: z.number().int().min(1).max(1000).nullable(),
+      percent: z.number().finite().gt(0).max(100).nullable(),
+      note: z.string().max(120).nullable(),
+      weight: metric,
+    })
+    .strict()
+    .optional(),
+  /** Drop segment after this working set: rest waits until it is logged. */
+  drop: z
+    .object({
+      drops: z.number().int().min(1).max(10),
+      reductionPercent: z.number().finite().gt(0).max(100),
+      repsLow: z.number().int().min(0).max(1000),
+      repsHigh: z.number().int().min(0).max(1000),
+      targetRir: z.number().finite().min(0).max(100),
+      weight: metric,
+    })
+    .strict()
+    .optional(),
+  /** timePerSide target hold, seconds. */
+  timed: z
+    .object({
+      low: z.number().int().min(0).max(86_400).nullable(),
+      high: z.number().int().min(0).max(86_400).nullable(),
+    })
+    .strict()
+    .optional(),
+  /** Interval walk structure (entryStyle 'intervals'). */
+  intervals: z
+    .object({
+      warmUpSeconds: z.number().int().min(0).max(86_400),
+      cycles: z.number().int().min(1).max(100),
+      work: intervalSegmentWire,
+      recover: intervalSegmentWire,
+      coolDownSeconds: z.number().int().min(0).max(86_400),
+    })
+    .strict()
+    .optional(),
+};
 export const watchStepV2Schema = watchSnapshotSchema.shape.steps.element
   .extend({
+    actual: watchSetStateExtSchema,
     slot: z.string().max(8).nullable(),
     group: z.number().int().min(0).max(400),
     bandLabel: z.string().max(40).nullable(),
     review: z.boolean(),
+    ...watchStepExtShape,
   })
   .strict();
 export type WatchStepV2 = z.infer<typeof watchStepV2Schema>;
@@ -510,3 +606,22 @@ export const restArmedSchema = z
     exact: z.boolean(),
   })
   .strict();
+
+/**
+ * Watch → phone live heart rate (protocol 3). Not durable and never acknowledged: a lost sample is
+ * replaced by the next one. The walk's final avg/max travel in the completing mutation.
+ */
+export const heartRateSchema = z
+  .object({
+    sessionId: id,
+    setId: id.nullable(),
+    bpm: z.number().finite().min(0).max(300).nullable(),
+    avg: z.number().finite().min(0).max(300).nullable(),
+    max: z.number().finite().min(0).max(300).nullable(),
+    samples: count,
+    measuredAtWall: count,
+    /** 'denied' when the wrist sensor permission is refused; 'unavailable' without a sensor. */
+    sensor: z.enum(['ok', 'denied', 'unavailable']),
+  })
+  .strict();
+export type HeartRateSample = z.infer<typeof heartRateSchema>;

@@ -57,6 +57,7 @@ import com.ironpath.watch.ui.sync.ConflictReviewScreen
 import com.ironpath.watch.ui.sync.SyncSheet
 import com.ironpath.watch.ui.sync.WatchTimeText
 import com.ironpath.watch.ui.theme.LocalAmbient
+import com.ironpath.watch.ui.walk.WalkActions
 import kotlinx.coroutines.launch
 
 /** Things only the Activity can do (permission requests, system settings). */
@@ -64,6 +65,8 @@ data class PlatformActions(
     val versionName: String,
     val requestNotifications: () -> Unit,
     val openExactAlarmSettings: () -> Unit,
+    /** Asks for the wrist heart-rate permission, then calls back with the result (true without a prompt when held). */
+    val requestHeartRate: ((Boolean) -> Unit) -> Unit = { it(false) },
     /** False in the debug demo so the one-time permission dialog stays out of screenshots. */
     val allowPrompts: Boolean = true,
 )
@@ -169,7 +172,7 @@ private fun WorkoutRoute(state: WatchUiState, vm: WatchViewModel, nav: NavHostCo
         when (phase) {
             null -> Unit
             Phase.Idle -> IdleScreen(state.busy, vm::refresh) { nav.navigate(Routes.SETTINGS) }
-            Phase.Active -> ActivePager(state, vm, nav, pager)
+            Phase.Active -> ActivePager(state, vm, nav, pager, platform)
             Phase.Finishing -> FinishingScreen()
             Phase.PhoneControl -> FinishingScreen(phoneControl = true, closedOnPhone = state.snapshot.legacy?.controlOwner == "closed")
             Phase.Closed -> ClosedScreen(state.snapshot.closed, state.busy, vm::clearClosed)
@@ -181,14 +184,14 @@ private fun WorkoutRoute(state: WatchUiState, vm: WatchViewModel, nav: NavHostCo
 
 /** Active workout: Now (Current set or Rest) · Exercises · Progress. */
 @Composable
-private fun ActivePager(state: WatchUiState, vm: WatchViewModel, nav: NavHostController, pager: PagerState) {
+private fun ActivePager(state: WatchUiState, vm: WatchViewModel, nav: NavHostController, pager: PagerState, platform: PlatformActions) {
     val scope = rememberCoroutineScope()
     val spec = if (LocalReduceMotion.current) snap() else tween<Float>(250)
     HorizontalPagerScaffold(pagerState = pager) {
         HorizontalPager(state = pager) { page ->
             AnimatedPage(page, pager) {
                 when (page) {
-                    0 -> Crossfade(targetState = state.showRest, animationSpec = spec, label = "now") { resting ->
+                    0 -> Crossfade(targetState = state.showRest && state.walk == null, animationSpec = spec, label = "now") { resting ->
                         val rest = state.snapshot.runningRest
                         if (resting && rest != null) RestScreen(state, rest, vm.warnBeforeEnd,
                             RestActions(onAdjust = vm::adjustRest, onSkip = vm::skipRest, onPeek = vm::peekNext, onUndo = vm::undo))
@@ -199,6 +202,19 @@ private fun ActivePager(state: WatchUiState, vm: WatchViewModel, nav: NavHostCon
                             onReview = { nav.navigate(Routes.REVIEW) },
                             onExercises = { scope.launch { pager.animateScrollToPage(1) } },
                             onUndo = vm::undo,
+                            onDrop = vm::submitDrop,
+                            walk = WalkActions(
+                                onStart = { step ->
+                                    // Ask once for the sensor; a refusal still starts the walk (no heart rate).
+                                    if (vm.heartRateAsked) vm.startWalk(step)
+                                    else platform.requestHeartRate { vm.heartRateAsked = true; vm.startWalk(step) }
+                                },
+                                onPause = vm::pauseWalk,
+                                onResume = vm::resumeWalk,
+                                onFinish = vm::finishWalk,
+                                onSave = vm::saveWalk,
+                                onDiscard = vm::discardWalk,
+                            ),
                         ))
                     }
                     1 -> ExercisesPage(state, vm::selectExercise)

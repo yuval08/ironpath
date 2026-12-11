@@ -1,6 +1,7 @@
 import { addDays, format, nextMonday, startOfDay } from 'date-fns';
 import { db, newId, nowIso, SETTINGS_ID } from './db';
 import { migrateAll } from './migrations';
+import { ensureBodyCompositionBaseline } from './bodyComposition';
 import { DEFAULT_PROGRAM_ID, programFor } from '@/data/programs';
 import { planUpdateStatus, rebuiltPlanPatch } from '@/data/programs/planSync';
 import { fingerprint } from '@/utils/fingerprint';
@@ -9,6 +10,7 @@ import { applySessionPatch } from '@/watch/mutations';
 import type { SessionPatch } from '@/watch/mutations';
 import { newReview, putReview, reviewFields } from '@/watch/reviews';
 import { recordJsDiagnostic } from '@/watch/diagnostics';
+import { cancelIntervalAlerts } from '@/utils/restNotifications';
 // Single source of truth lives in @/utils/stats (pure, tested there). Re-exported
 // here because spec §8 has the screens import it alongside the plan API; the
 // dependency only runs repository -> stats, so there is no cycle.
@@ -54,6 +56,16 @@ export function defaultStartDate(from = new Date()): string {
   return format(nextMonday(startOfDay(from)), 'yyyy-MM-dd');
 }
 
+/**
+ * Start date for a new plan: the program's own fixed `startDate` while it is
+ * still today or later, otherwise the next Monday. A pinned date in the past
+ * would schedule a plan that is already weeks behind on its first day.
+ */
+export function initialStartDate(programStart: string | undefined, from = new Date()): string {
+  const today = format(startOfDay(from), 'yyyy-MM-dd');
+  return programStart != null && programStart >= today ? programStart : defaultStartDate(from);
+}
+
 function defaultSettings(): UserSettings {
   return base(SETTINGS_ID, {
     userName: '',
@@ -80,10 +92,11 @@ function defaultSettings(): UserSettings {
 /** Builds (and stores) a fresh plan from a program definition. */
 export async function createPlanFromProgram(
   programId: ProgramId,
-  startDate = defaultStartDate(),
+  requestedStartDate?: string,
   weightUnit?: WeightUnit,
 ): Promise<WorkoutPlan> {
   const program = programFor(programId);
+  const startDate = requestedStartDate ?? initialStartDate(program.startDate);
   // Load steps are baked in at creation and never converted afterwards, so the
   // plan has to be built in the unit the user actually trains in.
   const unit = weightUnit ?? (await getSettings())?.weightUnit ?? 'lb';
@@ -189,7 +202,7 @@ function resolveActivePlan(
  * meta key is written inside the transaction too.
  */
 export async function ensureSeeded(): Promise<{ plan: WorkoutPlan; settings: UserSettings }> {
-  return db.transaction('rw', db.plans, db.settings, db.meta, async () => {
+  return db.transaction('rw', db.plans, db.settings, db.meta, db.bodyComposition, async () => {
     const existingSettings = await db.settings.get(SETTINGS_ID);
     let settings = existingSettings ? migrateAll([existingSettings])[0]! : defaultSettings();
     // A v1 settings row has no activePlanId/bandLabels; persist the upgrade now so
@@ -197,6 +210,8 @@ export async function ensureSeeded(): Promise<{ plan: WorkoutPlan; settings: Use
     if (!existingSettings || existingSettings.schemaVersion !== settings.schemaVersion) {
       await db.settings.put(settings);
     }
+    // Phase 4 body-composition baseline, once, in the unit the user trains in.
+    await ensureBodyCompositionBaseline(settings.weightUnit);
 
     const setActive = async (plan: WorkoutPlan) => {
       settings = { ...settings, activePlanId: plan.id, updatedAt: nowIso() };
@@ -373,6 +388,8 @@ export function projectedDate(plan: WorkoutPlan, weekNumber: number, dayIndex: n
  */
 export async function applyResumeChoice(choice: ResumeChoice): Promise<void> {
   if (choice === 'resume') return;
+  // A deleted in-progress walk must not keep its scheduled transition alarms.
+  await cancelIntervalAlerts().catch(() => {});
 
   await db.transaction('rw', db.plans, db.settings, db.sessions, db.suggestions, async () => {
     const settings = await db.settings.get(SETTINGS_ID);
@@ -880,6 +897,8 @@ export async function resetCurrentWorkout(sessionId: string): Promise<void> {
 }
 
 export async function deleteAllData(): Promise<void> {
+  // Scheduled interval-walk alarms would otherwise outlive the deleted workout.
+  await cancelIntervalAlerts().catch(() => {});
   await Promise.all([
     db.plans.clear(),
     db.sessions.clear(),
@@ -888,6 +907,7 @@ export async function deleteAllData(): Promise<void> {
     db.suggestions.clear(),
     db.assessments.clear(),
     db.importedWeights.clear(),
+    db.bodyComposition.clear(),
     db.meta.clear(),
   ]);
 }

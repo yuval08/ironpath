@@ -39,8 +39,12 @@ function setsByExercise(week: WeekPlan): Record<string, number> {
 }
 
 describe('program registry', () => {
-  it('registers both programs under their own ids', () => {
-    expect(Object.keys(PROGRAMS).sort()).toEqual(['hypertrophy-14wk', 'movement-resilience']);
+  it('registers every built-in program under its own id', () => {
+    expect(Object.keys(PROGRAMS).sort()).toEqual([
+      'core-specialization-9wk',
+      'hypertrophy-14wk',
+      'movement-resilience',
+    ]);
     for (const [id, program] of Object.entries(PROGRAMS)) {
       expect(program.id).toBe(id);
     }
@@ -618,6 +622,16 @@ describe('estimateSessionMinutes', () => {
     expect(estimateSessionMinutes(pair)).toBe(7);
   });
 
+  it('charges an unpaired round only the remaining member, with no transition', () => {
+    const uneven = [
+      { sets: 3, repsHigh: 10, restSeconds: 0, supersetKey: 'A', perSide: false },
+      { sets: 2, repsHigh: 10, restSeconds: 60, supersetKey: 'A', perSide: false },
+    ] as never[];
+    // Rounds 1-2: 30 + 30 work + 30 walk + 60 rest = 150 s each; round 3: 30 + 60 = 90 s.
+    // 390 s + 2 station transitions (60 s) = 450 s -> 8 min (old model: 540 s -> 9).
+    expect(estimateSessionMinutes(uneven, { intraSupersetSeconds: 30 })).toBe(8);
+  });
+
   it('treats a rest-bearing item as ending its group', () => {
     const sequential = [
       { sets: 2, repsHigh: 10, restSeconds: 60, blockLabel: 'Skill Block', perSide: false },
@@ -652,6 +666,90 @@ describe('estimateSessionMinutes', () => {
       { sets: 3, repsHigh: 10, restSeconds: 90, blockLabel: 'A', perSide: false, rampSets: 6 },
     ] as never[];
     expect(estimateSessionMinutes(many)).toBe(9);
+  });
+
+  it('prices a prescribed ramp by its reps and load changes, plus the rest after it', () => {
+    const squat = {
+      sets: 1,
+      repsHigh: 10,
+      restSeconds: 0,
+      blockLabel: 'S1',
+      perSide: false,
+      rampSets: 3,
+      rampPlan: [
+        { reps: 12, percent: 40 },
+        { reps: 6, percent: 65 },
+        { reps: 3, percent: 80 },
+      ],
+    };
+    // Work 40 + transition 30 = 70 s; ramp (21 reps x 4 s) + 3 x 20 s = 144 s.
+    expect(estimateSessionMinutes([squat] as never[], { secondsPerRep: 4 })).toBe(4);
+    // + the 60 s rest timer after the last ramp set = 274 s.
+    expect(
+      estimateSessionMinutes([{ ...squat, rampRestSeconds: 60 }] as never[], { secondsPerRep: 4 }),
+    ).toBe(5);
+  });
+
+  it('charges a drop segment at the top of its range with no rest before it', () => {
+    const press = { sets: 3, repsHigh: 12, restSeconds: 90, blockLabel: 'A', perSide: false };
+    const dropSet = {
+      setNumber: 3,
+      drops: 1,
+      reductionPercent: 25,
+      repsLow: 8,
+      repsHigh: 12,
+      targetRir: 1,
+      restBeforeDropSeconds: 0,
+    };
+    // 3 x (48 + 90) + 30 = 444 s; the drop adds 12 x 4 + 10 = 58 s -> 502 s.
+    expect(estimateSessionMinutes([press] as never[], { secondsPerRep: 4 })).toBe(7);
+    expect(estimateSessionMinutes([{ ...press, dropSet }] as never[], { secondsPerRep: 4 })).toBe(
+      8,
+    );
+    expect(
+      estimateSessionMinutes([{ ...press, dropSet: null }] as never[], { secondsPerRep: 4 }),
+    ).toBe(7);
+  });
+
+  it('charges the superset transition per round without starting a rest', () => {
+    const pair = [
+      {
+        sets: 3,
+        repsHigh: 10,
+        restSeconds: 0,
+        blockLabel: 'A',
+        supersetKey: 'x-A',
+        perSide: false,
+      },
+      {
+        sets: 3,
+        repsHigh: 10,
+        restSeconds: 60,
+        blockLabel: 'A',
+        supersetKey: 'x-A',
+        perSide: false,
+      },
+    ] as never[];
+    // 420 s as above, + 3 rounds x 30 s walking between stations = 510 s.
+    expect(estimateSessionMinutes(pair, { intraSupersetSeconds: 30 })).toBe(9);
+  });
+
+  it('counts a whole interval session and no station change', () => {
+    const walk = {
+      sets: 1,
+      restSeconds: 0,
+      blockLabel: 'W',
+      perSide: false,
+      entryStyle: 'intervals',
+      intervals: {
+        warmUpSeconds: 300,
+        cycles: 5,
+        work: { seconds: 180, label: 'Fast', rpeLow: 6, rpeHigh: 7 },
+        recover: { seconds: 180, label: 'Easy', rpeLow: 3, rpeHigh: 4 },
+        coolDownSeconds: 300,
+      },
+    };
+    expect(estimateSessionMinutes([walk] as never[])).toBe(40);
   });
 
   it('excludes the warm-up, which is tracked separately', () => {

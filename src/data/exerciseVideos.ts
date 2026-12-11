@@ -251,6 +251,11 @@ export const EXERCISE_VIDEOS: VideoReference[] = [
     'overhead cable triceps extension technique tutorial',
     'YouTube search',
   ),
+  search('seated-cable-row', 'seated cable row technique tutorial', 'YouTube search'),
+  search('decline-knee-raise', 'decline bench lying knee raise technique', 'YouTube search'),
+  search('back-extension', '45 degree back extension neutral spine technique', 'YouTube search'),
+  search('side-plank', 'side plank technique tutorial', 'YouTube search'),
+  search('japanese-interval-walk', 'japanese interval walking training how to', 'YouTube search'),
 ];
 
 const BY_ID: Record<string, VideoReference> = Object.fromEntries(

@@ -4,7 +4,10 @@ import {
   nativeRestPermission,
   scheduleNativeRestTestAlert,
   cancelNativeRestAlert,
+  cancelNativeIntervalAlerts,
+  scheduleNativeIntervalAlerts,
 } from './nativeRestNotifications';
+import type { ScheduledIntervalAlert } from './nativeRestNotifications';
 
 const REST_TAG = 'ironpath-rest-finished';
 let generation = 0;
@@ -63,5 +66,59 @@ export async function closeRestNotifications(): Promise<void> {
     notifications?.forEach((notification) => notification.close());
   } catch {
     // Permission can be revoked or the worker removed while a workout is open.
+  }
+}
+
+/* ---- interval walking transitions ---- */
+
+const INTERVAL_TAG = 'ironpath-interval';
+
+/**
+ * Schedules every interval transition upfront. Only the native app can deliver
+ * while JS is suspended; the browser returns false and relies on in-page alerts.
+ */
+export function scheduleIntervalAlerts(
+  alerts: readonly ScheduledIntervalAlert[],
+  url: string,
+): Promise<boolean> {
+  if (!nativeRestNotificationsSupported()) return Promise.resolve(false);
+  return scheduleNativeIntervalAlerts(alerts, url);
+}
+
+export async function cancelIntervalAlerts(): Promise<void> {
+  if (nativeRestNotificationsSupported()) {
+    await cancelNativeIntervalAlerts();
+    return;
+  }
+  if (!notificationsSupported() || Notification.permission !== 'granted') return;
+  try {
+    const registration = await navigator.serviceWorker.getRegistration();
+    const notifications = await registration?.getNotifications({ tag: INTERVAL_TAG });
+    notifications?.forEach((notification) => notification.close());
+  } catch {
+    // Best-effort only.
+  }
+}
+
+/** Browser only: an immediate transition notification while the page is hidden. */
+export async function showIntervalNotification(
+  url: string,
+  title: string,
+  body: string,
+): Promise<boolean> {
+  if (nativeRestNotificationsSupported()) return false;
+  if (!notificationsSupported() || Notification.permission !== 'granted') return false;
+  try {
+    const registration = await navigator.serviceWorker.getRegistration();
+    if (!registration?.active) return false;
+    await registration.showNotification(title, {
+      body,
+      tag: INTERVAL_TAG,
+      icon: new URL(`${import.meta.env.BASE_URL}icons/icon-192.png`, location.href).href,
+      data: { url },
+    });
+    return true;
+  } catch {
+    return false;
   }
 }

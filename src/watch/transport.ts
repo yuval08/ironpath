@@ -11,8 +11,15 @@ import {
   WATCH_EPOCH_KEY,
   WATCH_CONTROL_KEY,
 } from './sessionSync';
-import { packet } from './protocol';
-import type { ControlV2, WatchSnapshot, WatchSnapshotV2, WorkPacket } from './protocol';
+import type { WorkoutSession } from '@/types';
+import { heartRateSchema, packet } from './protocol';
+import type {
+  ControlV2,
+  HeartRateSample,
+  WatchSnapshot,
+  WatchSnapshotV2,
+  WorkPacket,
+} from './protocol';
 import { watchRecoveryActions } from './recovery';
 import { openReviews } from './reviews';
 import { closeCoordinatedRest } from './restCoordinator';
@@ -206,6 +213,9 @@ async function publishShared(
     snapshot = await createWatchSnapshotV2(sessionId, {
       freeze: freeze ? { id: freeze.id, reason: freeze.reason } : null,
       phone: await phoneVersion(),
+      // Phase 4 step extensions. The native publish strips them again for a watch whose hello
+      // does not list protocol 3, so an older v2 watch never sees an unknown key.
+      extended: true,
     });
     message = packet('snapshot', snapshot, crypto.randomUUID(), 2);
     await WatchLink.publishWorkout({ packet: message });
@@ -969,5 +979,127 @@ export async function watchSyncStatus(sessionId?: string): Promise<PhoneWatchSta
       ? { versionName: compat.peer.versionName, protocols: compat.peer.protocols }
       : null,
     lastWatchStatusAt: status?.measuredAtWall ?? null,
+  };
+}
+
+/** A live sample older than this is shown as "no signal". */
+export const WATCH_HEART_RATE_STALE_MS = 15_000;
+
+export interface WatchHeartRate extends HeartRateSample {
+  /** Phone wall ms when the sample arrived. */
+  receivedAtWall: number;
+  /** True while the sample is recent enough to display as live. */
+  live: boolean;
+}
+
+/**
+ * The latest heart-rate sample streamed by the watch (protocol 3, phone 1.2.0+ native), or null.
+ * Optionally limited to one session/set. Manual entry stays the fallback when this is null.
+ */
+export async function watchHeartRate(
+  sessionId?: string,
+  setId?: string,
+  now = Date.now(),
+): Promise<WatchHeartRate | null> {
+  if (!watchLinkSupported()) return null;
+  let report: unknown;
+  try {
+    report = await WatchLink.inspectWorkout();
+  } catch {
+    return null;
+  }
+  return parseWatchHeartRate(report, sessionId, setId, now);
+}
+
+/** Pure part of {@link watchHeartRate}: reads `inspect().heartRate` ({sample, receivedAtWall}). */
+export function parseWatchHeartRate(
+  report: unknown,
+  sessionId?: string,
+  setId?: string,
+  now = Date.now(),
+): WatchHeartRate | null {
+  const row = (report as { heartRate?: { sample?: unknown; receivedAtWall?: unknown } } | null)
+    ?.heartRate;
+  if (!row || typeof row.receivedAtWall !== 'number') return null;
+  const parsed = heartRateSchema.safeParse(row.sample);
+  if (!parsed.success) return null;
+  const sample = parsed.data;
+  if (sessionId && sample.sessionId !== sessionId) return null;
+  if (setId && sample.setId !== setId) return null;
+  return {
+    ...sample,
+    receivedAtWall: row.receivedAtWall,
+    live: now - row.receivedAtWall <= WATCH_HEART_RATE_STALE_MS && sample.bpm != null,
+  };
+}
+
+/** One logged watch bpm reading for a set (ISO time). */
+export interface WatchHeartRateLogSample {
+  setId: string | null;
+  time: string;
+  bpm: number;
+}
+
+/**
+ * Every bpm reading the phone's native layer logged for this session (protocol 3), oldest
+ * first; [] off-device or when nothing was streamed. Unlike {@link watchHeartRate} this does
+ * not depend on the WebView being awake during the walk.
+ */
+export async function watchHeartRateLog(sessionId: string): Promise<WatchHeartRateLogSample[]> {
+  if (!watchLinkSupported()) return [];
+  try {
+    return parseWatchHeartRateLog(await WatchLink.inspectWorkout(), sessionId);
+  } catch {
+    return [];
+  }
+}
+
+/** Pure part of {@link watchHeartRateLog}: reads `inspect().heartRateLog` ({sessionId, samples}). */
+export function parseWatchHeartRateLog(
+  report: unknown,
+  sessionId: string,
+): WatchHeartRateLogSample[] {
+  const log = (report as { heartRateLog?: { sessionId?: unknown; samples?: unknown } } | null)
+    ?.heartRateLog;
+  if (!log || log.sessionId !== sessionId || !Array.isArray(log.samples)) return [];
+  const out: WatchHeartRateLogSample[] = [];
+  for (const row of log.samples as { t?: unknown; bpm?: unknown; setId?: unknown }[]) {
+    if (typeof row?.t !== 'number' || typeof row.bpm !== 'number') continue;
+    if (!(row.t > 0) || !(row.bpm > 0 && row.bpm <= 300)) continue;
+    out.push({
+      setId: typeof row.setId === 'string' ? row.setId : null,
+      time: new Date(row.t).toISOString(),
+      bpm: Math.round(row.bpm),
+    });
+  }
+  return out.sort((a, b) => a.time.localeCompare(b.time));
+}
+
+/** Stores each set's logged readings on that set (`heartRateSamples`); other sets are untouched. */
+export function withHeartRateSamples<T extends WorkoutSession>(
+  session: T,
+  log: readonly WatchHeartRateLogSample[],
+): T {
+  if (!log.length) return session;
+  const bySet = new Map<string, { time: string; bpm: number }[]>();
+  for (const sample of log) {
+    if (!sample.setId) continue;
+    const list = bySet.get(sample.setId) ?? [];
+    list.push({ time: sample.time, bpm: sample.bpm });
+    bySet.set(sample.setId, list);
+  }
+  if (!bySet.size) return session;
+  return {
+    ...session,
+    results: session.results.map((result) =>
+      result.sets.some((set) => set.id && bySet.has(set.id))
+        ? {
+            ...result,
+            sets: result.sets.map((set) =>
+              set.id && bySet.has(set.id) ? { ...set, heartRateSamples: bySet.get(set.id) } : set,
+            ),
+          }
+        : result,
+    ),
   };
 }

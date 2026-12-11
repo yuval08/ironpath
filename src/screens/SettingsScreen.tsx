@@ -9,6 +9,7 @@ import { WorkoutPreferences } from '@/components/WorkoutPreferences';
 import { WatchRecovery } from '@/components/WatchRecovery';
 import { WatchConnection } from '@/components/WatchConnection';
 import { WatchDiagnostics } from '@/components/WatchDiagnostics';
+import { HealthConnectSettings } from '@/components/HealthConnectSettings';
 import { EXERCISES } from '@/data/exercises';
 import { getVideo } from '@/data/exerciseVideos';
 import { REST_PRESETS } from '@/hooks/useTimers';
@@ -214,6 +215,8 @@ export default function SettingsScreen() {
       </div>
 
       <BandLabelEditor />
+
+      <HealthConnectSettings />
 
       <div className="card">
         <div className="card-title">

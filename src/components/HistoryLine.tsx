@@ -16,9 +16,9 @@ export function targetLine(prescription: ExercisePrescription): string {
     parts.push(`${range}${perSide ? ' reps / side' : ' reps'}`);
   } else if (durationSecondsHigh != null) {
     parts.push(
-      durationSecondsLow != null && durationSecondsLow !== durationSecondsHigh
+      (durationSecondsLow != null && durationSecondsLow !== durationSecondsHigh
         ? `${durationSecondsLow}–${durationSecondsHigh} s`
-        : `${durationSecondsHigh} s`,
+        : `${durationSecondsHigh} s`) + (perSide ? ' / side' : ''),
     );
   } else if (prescription.minutes != null) {
     parts.push(`${prescription.minutes} min`);
@@ -29,6 +29,15 @@ export function targetLine(prescription: ExercisePrescription): string {
     const low = targetRirLow ?? targetRirHigh;
     const high = targetRirHigh ?? targetRirLow;
     parts.push(`@ RIR ${low === high ? low : `${low}–${high}`}`);
+  }
+  // This week's drop is part of the target: "+ drop on set 3: −25% × 8–12".
+  const { dropSet } = prescription;
+  if (dropSet) {
+    const reps =
+      dropSet.repsLow === dropSet.repsHigh
+        ? `${dropSet.repsHigh}`
+        : `${dropSet.repsLow}–${dropSet.repsHigh}`;
+    parts.push(`+ drop on set ${dropSet.setNumber}: −${dropSet.reductionPercent}% × ${reps}`);
   }
   return parts.join(' ');
 }

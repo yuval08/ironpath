@@ -3,7 +3,7 @@ import { compileProgram } from '@/data/programs/compile';
 import { canonicalImportExerciseId } from '@/data/exerciseAliases';
 import { EXERCISE_BY_ID } from '@/data/exercises';
 import { db, newId, nowIso, SETTINGS_ID } from '@/db/db';
-import { defaultStartDate, getSettings } from '@/db/repository';
+import { getSettings, initialStartDate } from '@/db/repository';
 import { SCHEMA_VERSION, workoutPlanSchema } from '@/types';
 import type { WorkoutPlan } from '@/types';
 import { fingerprint } from './fingerprint';
@@ -11,16 +11,15 @@ import { fingerprint } from './fingerprint';
 export const MAX_PLAN_FILE_BYTES = 1024 * 1024;
 
 /** Validate before expanding weeks or writing anything. Each import has isolated day IDs. */
-export async function importPlan(
-  json: unknown,
-  startDate = defaultStartDate(),
-): Promise<WorkoutPlan> {
+export async function importPlan(json: unknown, requestedStartDate?: string): Promise<WorkoutPlan> {
   const parsed = programDefinitionSchema.safeParse(json);
   if (!parsed.success) {
     const issue = parsed.error.issues[0]!;
     throw new Error(`Invalid plan at ${issue.path.join('.') || 'root'}: ${issue.message}`);
   }
   const definition = parsed.data;
+  // A file may pin its start (e.g. Phase 4 starts 14 Dec 2026); a past date falls back to next Monday.
+  const startDate = requestedStartDate ?? initialStartDate(definition.startDate);
   // Normalize every reference, including key lifts and warm-up links, before
   // validation so aliases never split a movement's stored performance history.
   definition.keyLifts = definition.keyLifts.map(canonicalImportExerciseId);
@@ -46,7 +45,7 @@ export async function importPlan(
     const exercises = day.blocks.flatMap((block) => block.exercises);
     if (exercises.length > 100) throw new Error('Each day can contain at most 100 exercises.');
     for (const exercise of exercises) {
-      if (exercise.sets > 50 || exercise.rampSets > 20) {
+      if (exercise.sets > 50 || exercise.rampSets > 20 || (exercise.ramp?.length ?? 0) > 20) {
         throw new Error('An exercise can have at most 50 working sets and 20 ramp sets.');
       }
       for (const id of [exercise.exercise, ...exercise.alternatives]) {

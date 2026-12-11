@@ -577,3 +577,50 @@ describe('performed history and resilient hints', () => {
     expect(setHint(previousHints([latest], exerciseId), 2)).toMatchObject({ weight: 32, reps: 10 });
   });
 });
+
+describe('Phase 4: drop segments and per-side holds', () => {
+  const withDrop = () =>
+    makeResult('incline-dumbbell-press', [
+      { reps: 10, weight: 30, rir: 2 },
+      { reps: 10, weight: 30, rir: 1 },
+      // The drop carries a lighter load and its own reps; only 30 x 10 counts.
+      { reps: 10, weight: 30, rir: 1, drops: [{ weight: 22, reps: 6, rir: 1, completed: true }] },
+    ]);
+
+  it('judges the original working weight and reps only', () => {
+    const verdict = evaluateDoubleProgression(presc(), withDrop());
+    expect(verdict.status).toBe('ready');
+    expect(verdict.suggestedWeight).toBe(32);
+  });
+
+  it('keeps drops out of the snapshot', () => {
+    const session = makeSession({ date: '2026-12-28', results: [withDrop()] });
+    const snap = lastPerformance([session], 'incline-dumbbell-press')!;
+    expect(snap.weight).toBe(30);
+    expect(snap.reps).toEqual([10, 10, 10]);
+  });
+
+  it('formats timed history as holds, not "0 / 0"', () => {
+    const session = makeSession({
+      date: '2026-12-18',
+      results: [
+        makeResult('side-plank', [
+          { durationLeft: 40, durationRight: 35, durationSeconds: 35 },
+          { durationLeft: 42, durationRight: 42, durationSeconds: 42 },
+        ]),
+      ],
+    });
+    const snap = lastPerformance([session], 'side-plank');
+    expect(formatPerformance(snap, 'lb')).toBe('35s / 42s');
+  });
+
+  it('hints per-side holds from last time', () => {
+    const session = makeSession({
+      results: [makeResult('side-plank', [{ durationLeft: 40, durationRight: 38 }])],
+    });
+    expect(previousHints([session], 'side-plank')!.sets[0]).toMatchObject({
+      durationLeft: 40,
+      durationRight: 38,
+    });
+  });
+});

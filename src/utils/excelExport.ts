@@ -32,6 +32,7 @@ import {
   performedExerciseId,
   round1,
   sessionVolume,
+  setDuration,
   setReps,
   totalSessionsFor,
   workingSetsOf,
@@ -488,6 +489,8 @@ const SET_COLUMNS: ColumnSpec[] = [
   { header: 'Reps (right)', key: 'repsRight', width: 12, numFmt: '0' },
   { header: 'Band', key: 'band', width: 24 },
   { header: 'Duration (s)', key: 'duration', width: 12, numFmt: '0' },
+  { header: 'Duration left (s)', key: 'durationLeft', width: 16, numFmt: '0' },
+  { header: 'Duration right (s)', key: 'durationRight', width: 17, numFmt: '0' },
   { header: 'RIR', key: 'rir', width: 8, numFmt: '0.0' },
   { header: 'RPE', key: 'rpe', width: 8, numFmt: '0.0' },
   { header: 'Completed', key: 'completed', width: 11 },
@@ -497,6 +500,16 @@ const SET_COLUMNS: ColumnSpec[] = [
 /** Ramp sets are exported for context but must never feed a total. */
 export const RAMP_SET_TYPE = 'Ramp';
 export const WORK_SET_TYPE = 'Work';
+/** A drop segment: its own row under the working set it extends, never a set of its own. */
+export const DROP_SET_TYPE = 'Drop';
+
+/** "45 × 10" per performed drop, for the one-row-per-exercise week sheets. */
+function dropsSummary(sets: SetResult[]): string {
+  return sets
+    .flatMap((set) => (set.drops ?? []).filter((d) => d.completed))
+    .map((d) => `${d.weight ?? '-'} × ${d.reps ?? '-'}`)
+    .join(' · ');
+}
 
 /**
  * `setNumber` is unique across the whole `sets` array — ramp sets take 1..n and the
@@ -564,10 +577,31 @@ function setsSheet(wb: ExcelJS.Workbook, input: ExportInput): void {
             repsRight: set.repsRight,
             band: band ? bandName(band, labels) : '',
             duration: set.durationSeconds,
+            durationLeft: set.durationLeft ?? null,
+            durationRight: set.durationRight ?? null,
             rir: set.rir,
             rpe: set.rpe,
             completed: set.completed ? 'Yes' : 'No',
             notes: result.skippedReason ? `Skipped: ${result.skippedReason}` : result.notes,
+          });
+          // Original and reduced load are kept apart: the working set's row above
+          // holds its own weight and reps, each drop gets a row of its own.
+          const ordinal = setLabel(result.sets, index);
+          (set.drops ?? []).forEach((drop, k, drops) => {
+            sheet.addRow({
+              ...base,
+              slot,
+              exercise: label,
+              setNumber: set.setNumber,
+              setLabel: `${ordinal} drop${drops.length > 1 ? ` ${k + 1}` : ''}`,
+              setType: DROP_SET_TYPE,
+              weight: drop.weight,
+              reps: drop.reps,
+              band: '',
+              rir: drop.rir,
+              completed: drop.completed ? 'Yes' : 'No',
+              notes: '',
+            });
           });
         });
       }
@@ -602,6 +636,7 @@ function weekSheets(wb: ExcelJS.Workbook, input: ExportInput, used: Set<string>)
     { header: 'Set type', key: 'setType', width: 10 },
     { header: 'Ramp sets', key: 'ramp', width: 18 },
     { header: 'Phase', key: 'phase', width: 16 },
+    { header: 'Drop sets', key: 'drops', width: 18 },
   ];
 
   const plans = plansOf(input);
@@ -664,7 +699,7 @@ function weekSheets(wb: ExcelJS.Workbook, input: ExportInput, used: Set<string>)
             const ramp = result ? result.sets.filter((s) => s.isWarmUp) : [];
             const rpes = numbersOf(work, (s) => s.rpe);
             const rirs = numbersOf(work, (s) => s.rir);
-            const durations = numbersOf(work, (s) => s.durationSeconds);
+            const durations = numbersOf(work, setDuration);
             const weights = numbersOf(work, (s) => s.weight);
             const video = getVideo(opts.videoId, input.settings.videoOverrides);
 
@@ -690,6 +725,7 @@ function weekSheets(wb: ExcelJS.Workbook, input: ExportInput, used: Set<string>)
               setType: result ? WORK_SET_TYPE : '',
               ramp: ramp.length ? setsSummary(ramp) : '',
               phase: phaseLabel(week),
+              drops: dropsSummary(work),
             });
             if (video) {
               const cell = row.getCell('video');

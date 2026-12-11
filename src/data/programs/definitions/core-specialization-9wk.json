@@ -1,0 +1,621 @@
+{
+  "id": "core-specialization-9wk",
+  "name": "Phase 4 — Core Specialization & Athletic Conditioning",
+  "shortName": "Core Spec 9",
+  "description": "Nine weeks, 14 Dec 2026 to 12 Feb 2027: three full-body gym days (anterior core, anti-rotation, posterior core) and two Japanese interval walking days. Full working volume from week 1 with no deload or reload; drop sets on the chest press and lying leg curl from week 3. Core specialization and muscle maintenance, not maximum hypertrophy.",
+  "idPrefix": "cs9",
+  "startDate": "2026-12-14",
+  "timing": {
+    "secondsPerRep": 4,
+    "transitionSeconds": 30,
+    "intraSupersetSeconds": 30
+  },
+  "loadSteps": {
+    "kg": {
+      "dumbbell": 2,
+      "machine": 2.5,
+      "cable": 2.5,
+      "legPress": 5
+    },
+    "lb": {
+      "dumbbell": 5,
+      "machine": 5,
+      "cable": 5,
+      "legPress": 10
+    }
+  },
+  "warmUp": [
+    {
+      "id": "general-warm-up",
+      "label": "General warm-up & mobility — 10 min"
+    }
+  ],
+  "keyLifts": [
+    "smith-machine-squat",
+    "band-assisted-pull-up",
+    "chest-press-machine",
+    "leg-press",
+    "seated-cable-row",
+    "incline-dumbbell-press",
+    "hip-thrust",
+    "lying-leg-curl"
+  ],
+  "days": [
+    {
+      "weekday": "monday",
+      "dayType": "fullA",
+      "title": "Full Body A — Anterior Core",
+      "focus": "Quadriceps, vertical pulling, chest, anterior core and lateral stability",
+      "blocks": [
+        {
+          "key": "S1",
+          "label": "Smith Machine Squat",
+          "restSeconds": 120,
+          "exercises": [
+            {
+              "exercise": "smith-machine-squat",
+              "role": "main",
+              "progression": "double",
+              "sets": 3,
+              "reps": [8, 10],
+              "rir": [1, 2],
+              "loadStep": "machine",
+              "ramp": [
+                {
+                  "reps": 12,
+                  "percent": 40
+                },
+                {
+                  "reps": 6,
+                  "percent": 65
+                },
+                {
+                  "reps": 3,
+                  "percent": 80
+                }
+              ],
+              "rampRestSeconds": 60,
+              "notes": "Warm-up 12 @ ~40%, 6 @ ~65%, 3 @ ~80% of working weight, then three working sets. Add the smallest increment only when all sets reach 10 with clean technique."
+            }
+          ]
+        },
+        {
+          "key": "S2",
+          "label": "Assisted Pull-Up",
+          "restSeconds": 120,
+          "exercises": [
+            {
+              "exercise": "band-assisted-pull-up",
+              "role": "main",
+              "progression": "bandAssist",
+              "sets": 3,
+              "reps": [4, 8],
+              "rir": [1, 2],
+              "band": "medium",
+              "ramp": [
+                {
+                  "note": "Easy set with more assistance than your working band — not a working set."
+                }
+              ],
+              "rampRestSeconds": 60,
+              "notes": "Track the band on every set. Reduce assistance only when all three sets reach the top of the range with clean technique, then reset reps toward the bottom of the range. Do not reduce assistance every week."
+            }
+          ]
+        },
+        {
+          "key": "A",
+          "label": "Superset A",
+          "superset": true,
+          "restSeconds": 90,
+          "exercises": [
+            {
+              "exercise": "chest-press-machine",
+              "role": "main",
+              "progression": "double",
+              "sets": 3,
+              "reps": [8, 12],
+              "rir": [1, 2],
+              "loadStep": "machine",
+              "dropSet": {
+                "weeks": [3, 4, 5, 6, 7, 8, 9],
+                "setNumber": 3,
+                "drops": 1,
+                "reductionPercent": 25,
+                "reps": [8, 12],
+                "restBeforeDropSeconds": 0,
+                "rir": [1, 1]
+              },
+              "notes": "Straight into the leg curl — no rest between. Round 3 is chest press only. Weeks 3–9: after set 3, immediately drop the load 25% and do 8–12 more controlled reps to ~1 RIR, then rest."
+            },
+            {
+              "exercise": "lying-leg-curl",
+              "role": "accessory",
+              "progression": "double",
+              "sets": 2,
+              "reps": [10, 15],
+              "rir": [1, 2],
+              "loadStep": "machine",
+              "notes": "Lying, not seated. Keep the hips pinned to the pad."
+            }
+          ]
+        },
+        {
+          "key": "B",
+          "label": "Superset B",
+          "superset": true,
+          "restSeconds": 60,
+          "exercises": [
+            {
+              "exercise": "decline-knee-raise",
+              "role": "accessory",
+              "progression": "reps",
+              "sets": 2,
+              "reps": [12, 15],
+              "rir": [2, 3],
+              "notes": "Decline bench, lying — not the captain's chair. Controlled, curl the pelvis, lower back stays on the pad. Add reps before difficulty."
+            },
+            {
+              "exercise": "standing-calf-raise",
+              "role": "accessory",
+              "progression": "double",
+              "sets": 2,
+              "reps": [12, 20],
+              "rir": [1, 2],
+              "loadStep": "dumbbell",
+              "notes": "Full stretch at the bottom, pause at the top."
+            }
+          ]
+        },
+        {
+          "key": "S3",
+          "label": "Suitcase Carry",
+          "restSeconds": 60,
+          "exercises": [
+            {
+              "exercise": "suitcase-carry",
+              "role": "accessory",
+              "progression": "time",
+              "sets": 2,
+              "seconds": [30, 45],
+              "rir": [2, 3],
+              "entryStyle": "timePerSide",
+              "perSide": true,
+              "loadStep": "dumbbell",
+              "notes": "Left side then right side, then rest. Stay upright with the shoulders level — no leaning. Add 5 s when all sides are clean; add load only after 45 s."
+            }
+          ]
+        },
+        {
+          "key": "F",
+          "label": "Finisher — Backward Treadmill Walk",
+          "exercises": [
+            {
+              "exercise": "backward-treadmill-walk",
+              "role": "finisher",
+              "progression": "fixed",
+              "sets": 1,
+              "seconds": [480, 480],
+              "entryStyle": "treadmill",
+              "restSeconds": 0,
+              "notes": "8 minutes post-workout. Not a working set — excluded from the weekly 50."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "weekday": "tuesday",
+      "dayType": "cardioA",
+      "title": "Japanese Interval Walking — Tuesday",
+      "focus": "Aerobic conditioning: 5 x (3 min fast / 3 min recovery) walking, no running",
+      "blocks": [
+        {
+          "key": "W",
+          "label": "Japanese Interval Walking",
+          "exercises": [
+            {
+              "exercise": "japanese-interval-walk",
+              "role": "main",
+              "progression": "fixed",
+              "sets": 1,
+              "entryStyle": "intervals",
+              "restSeconds": 0,
+              "intervals": {
+                "warmUpSeconds": 300,
+                "cycles": 5,
+                "work": {
+                  "seconds": 180,
+                  "label": "Fast walk",
+                  "rpe": [6, 7]
+                },
+                "recover": {
+                  "seconds": 180,
+                  "label": "Recovery walk",
+                  "rpe": [3, 4]
+                },
+                "coolDownSeconds": 300
+              },
+              "notes": "Warm-up 5 min comfortable, then five cycles of 3 min fast walking (RPE 6–7) and 3 min recovery walking (RPE 3–4), then 5 min cool-down. Total 40 min. Do not run. Log speed, incline, distance and heart rate when available."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "weekday": "wednesday",
+      "dayType": "fullB",
+      "title": "Full Body B — Anti-Rotation",
+      "focus": "Posterior chain, horizontal pulling, shoulders, anti-rotation and knee support",
+      "blocks": [
+        {
+          "key": "S1",
+          "label": "Leg Press",
+          "restSeconds": 120,
+          "exercises": [
+            {
+              "exercise": "leg-press",
+              "role": "main",
+              "progression": "double",
+              "sets": 3,
+              "reps": [8, 12],
+              "rir": [1, 2],
+              "loadStep": "legPress",
+              "ramp": [
+                {
+                  "reps": 12,
+                  "percent": 40
+                },
+                {
+                  "reps": 6,
+                  "percent": 65
+                },
+                {
+                  "reps": 3,
+                  "percent": 80
+                }
+              ],
+              "rampRestSeconds": 60,
+              "notes": "Warm-up 12 @ ~40%, 6 @ ~65%, 3 @ ~80% of working weight, then three working sets."
+            }
+          ]
+        },
+        {
+          "key": "A",
+          "label": "Superset A",
+          "superset": true,
+          "restSeconds": 90,
+          "exercises": [
+            {
+              "exercise": "seated-cable-row",
+              "role": "main",
+              "progression": "double",
+              "sets": 3,
+              "reps": [8, 12],
+              "rir": [1, 2],
+              "loadStep": "machine",
+              "ramp": [
+                {
+                  "note": "One light preparation set."
+                }
+              ],
+              "rampRestSeconds": 60,
+              "notes": "Upright torso, no rocking — not a chest-supported row. Straight into the shoulder press; round 3 is the row only."
+            },
+            {
+              "exercise": "seated-dumbbell-shoulder-press",
+              "role": "main",
+              "progression": "double",
+              "sets": 2,
+              "reps": [8, 12],
+              "rir": [1, 2],
+              "loadStep": "dumbbell",
+              "ramp": [
+                {
+                  "note": "One light preparation set."
+                }
+              ],
+              "rampRestSeconds": 60,
+              "notes": "Back supported on the bench, ribs down."
+            }
+          ]
+        },
+        {
+          "key": "S2",
+          "label": "Hip Thrust",
+          "restSeconds": 90,
+          "exercises": [
+            {
+              "exercise": "hip-thrust",
+              "role": "accessory",
+              "progression": "double",
+              "sets": 2,
+              "reps": [10, 12],
+              "rir": [1, 2],
+              "loadStep": "machine",
+              "ramp": [
+                {
+                  "reps": 10,
+                  "note": "One light warm-up set of 10."
+                }
+              ],
+              "rampRestSeconds": 60,
+              "notes": "Finish with the ribs down and the glutes squeezed — no lumbar hyperextension at the top."
+            }
+          ]
+        },
+        {
+          "key": "B",
+          "label": "Superset B",
+          "superset": true,
+          "restSeconds": 60,
+          "exercises": [
+            {
+              "exercise": "cable-crunch",
+              "role": "accessory",
+              "progression": "reps",
+              "sets": 2,
+              "reps": [10, 15],
+              "rir": [2, 3],
+              "loadStep": "cable",
+              "notes": "Kneeling. Curl the ribs to the pelvis; hips stay still. Add reps before load."
+            },
+            {
+              "exercise": "tibialis-raise",
+              "role": "accessory",
+              "progression": "reps",
+              "sets": 2,
+              "reps": [15, 20],
+              "rir": [1, 2]
+            }
+          ]
+        },
+        {
+          "key": "S3",
+          "label": "Pallof Press",
+          "restSeconds": 60,
+          "exercises": [
+            {
+              "exercise": "pallof-press",
+              "role": "accessory",
+              "progression": "reps",
+              "sets": 2,
+              "reps": [10, 12],
+              "rir": [2, 3],
+              "entryStyle": "repsPerSide",
+              "perSide": true,
+              "notes": "Left side then right side, then rest. Hold the arms extended for 2 seconds every rep; resist rotation."
+            }
+          ]
+        },
+        {
+          "key": "F",
+          "label": "Finisher — Backward Treadmill Walk",
+          "exercises": [
+            {
+              "exercise": "backward-treadmill-walk",
+              "role": "finisher",
+              "progression": "fixed",
+              "sets": 1,
+              "seconds": [480, 480],
+              "entryStyle": "treadmill",
+              "restSeconds": 0,
+              "notes": "8 minutes post-workout. Not a working set — excluded from the weekly 50."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "weekday": "thursday",
+      "dayType": "cardioB",
+      "title": "Japanese Interval Walking — Thursday",
+      "focus": "Aerobic conditioning: 5 x (3 min fast / 3 min recovery) walking, no running",
+      "blocks": [
+        {
+          "key": "W",
+          "label": "Japanese Interval Walking",
+          "exercises": [
+            {
+              "exercise": "japanese-interval-walk",
+              "role": "main",
+              "progression": "fixed",
+              "sets": 1,
+              "entryStyle": "intervals",
+              "restSeconds": 0,
+              "intervals": {
+                "warmUpSeconds": 300,
+                "cycles": 5,
+                "work": {
+                  "seconds": 180,
+                  "label": "Fast walk",
+                  "rpe": [6, 7]
+                },
+                "recover": {
+                  "seconds": 180,
+                  "label": "Recovery walk",
+                  "rpe": [3, 4]
+                },
+                "coolDownSeconds": 300
+              },
+              "notes": "Warm-up 5 min comfortable, then five cycles of 3 min fast walking (RPE 6–7) and 3 min recovery walking (RPE 3–4), then 5 min cool-down. Total 40 min. Do not run. Log speed, incline, distance and heart rate when available."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "weekday": "friday",
+      "dayType": "fullC",
+      "title": "Full Body C — Posterior Core",
+      "focus": "Upper chest, vertical pulling, unilateral leg strength, hamstrings, posterior core and shoulder stability",
+      "blocks": [
+        {
+          "key": "S1",
+          "label": "Assisted Pull-Up",
+          "restSeconds": 120,
+          "exercises": [
+            {
+              "exercise": "band-assisted-pull-up",
+              "role": "main",
+              "progression": "bandAssist",
+              "sets": 3,
+              "reps": [6, 10],
+              "rir": [1, 2],
+              "band": "medium",
+              "ramp": [
+                {
+                  "note": "Easy set with more assistance than your working band — not a working set."
+                }
+              ],
+              "rampRestSeconds": 60,
+              "notes": "Track the band on every set. Reduce assistance only when all three sets reach the top of the range with clean technique, then reset reps toward the bottom of the range. Do not reduce assistance every week."
+            }
+          ]
+        },
+        {
+          "key": "S2",
+          "label": "Incline Dumbbell Press",
+          "restSeconds": 90,
+          "exercises": [
+            {
+              "exercise": "incline-dumbbell-press",
+              "role": "main",
+              "progression": "double",
+              "sets": 3,
+              "reps": [8, 12],
+              "rir": [1, 2],
+              "loadStep": "dumbbell",
+              "ramp": [
+                {
+                  "reps": 12,
+                  "percent": 40
+                },
+                {
+                  "reps": 6,
+                  "percent": 65
+                }
+              ],
+              "rampRestSeconds": 60,
+              "notes": "Bench at about 30°. Warm-up 12 @ ~40%, 6 @ ~65%, then three working sets."
+            }
+          ]
+        },
+        {
+          "key": "A",
+          "label": "Superset A",
+          "superset": true,
+          "restSeconds": 90,
+          "exercises": [
+            {
+              "exercise": "step-up",
+              "role": "accessory",
+              "progression": "double",
+              "sets": 2,
+              "reps": [10, 10],
+              "rir": [1, 2],
+              "entryStyle": "repsPerSide",
+              "perSide": true,
+              "loadStep": "dumbbell",
+              "notes": "Supported step-up: hold a rail or rack for balance. Left leg, then right leg, then straight into the leg curl. Round 3 is the leg curl only."
+            },
+            {
+              "exercise": "lying-leg-curl",
+              "role": "accessory",
+              "progression": "double",
+              "sets": 3,
+              "reps": [10, 15],
+              "rir": [1, 2],
+              "loadStep": "machine",
+              "dropSet": {
+                "weeks": [3, 4, 5, 6, 7, 8, 9],
+                "setNumber": 3,
+                "drops": 1,
+                "reductionPercent": 25,
+                "reps": [8, 12],
+                "restBeforeDropSeconds": 0,
+                "rir": [1, 1]
+              },
+              "notes": "Lying, not seated. Weeks 3–9: after set 3, immediately drop the load 25% and do 8–12 more controlled reps to ~1 RIR, then rest."
+            }
+          ]
+        },
+        {
+          "key": "B",
+          "label": "Superset B",
+          "superset": true,
+          "restSeconds": 60,
+          "exercises": [
+            {
+              "exercise": "cable-face-pull",
+              "role": "accessory",
+              "progression": "double",
+              "sets": 2,
+              "reps": [12, 15],
+              "rir": [1, 2],
+              "loadStep": "cable"
+            },
+            {
+              "exercise": "back-extension",
+              "role": "accessory",
+              "progression": "reps",
+              "sets": 2,
+              "reps": [10, 12],
+              "rir": [3, 3],
+              "notes": "Start with bodyweight. Neutral spine, move through the hips, stop at a straight line — never hyperextend. Stop with 3 RIR. No drop sets."
+            }
+          ]
+        },
+        {
+          "key": "S3",
+          "label": "Side Plank",
+          "restSeconds": 60,
+          "exercises": [
+            {
+              "exercise": "side-plank",
+              "role": "accessory",
+              "progression": "time",
+              "sets": 2,
+              "seconds": [30, 45],
+              "rir": [2, 3],
+              "entryStyle": "timePerSide",
+              "perSide": true,
+              "notes": "Left side then right side, then rest. Straight line head to feet. Add 5 s when all holds are clean."
+            }
+          ]
+        },
+        {
+          "key": "F",
+          "label": "Finisher — Backward Treadmill Walk",
+          "exercises": [
+            {
+              "exercise": "backward-treadmill-walk",
+              "role": "finisher",
+              "progression": "fixed",
+              "sets": 1,
+              "seconds": [480, 480],
+              "entryStyle": "treadmill",
+              "restSeconds": 0,
+              "notes": "8 minutes post-workout. Not a working set — excluded from the weekly 50."
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "weeks": [
+    {
+      "phase": "base",
+      "repeat": 9,
+      "title": "Week {n}",
+      "focus": "Full working volume and normal intensity from day one",
+      "guidance": [
+        "No deload, reload or adaptation weeks: start at full working volume and normal intensity.",
+        "Compounds and isolation: 1–2 RIR. Core: 2–3 RIR. Back extension: 3 RIR. Never train to failure.",
+        "Drop sets on the Monday chest press and Friday lying leg curl start in week 3 — final set only.",
+        "Superset members go back-to-back with no rest timer; rest after the last exercise of each round.",
+        "Do the 10 min general warm-up first and the 8 min backward treadmill walk last. Morning mobility and McGill Big 3 happen outside the app.",
+        "Stop or modify any exercise that causes pain, dizziness or unusual symptoms."
+      ]
+    }
+  ]
+}

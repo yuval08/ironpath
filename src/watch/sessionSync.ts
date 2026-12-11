@@ -1,10 +1,18 @@
 import { db, nowIso } from '@/db/db';
 import { withSessionIdentity } from '@/utils/sessionIdentity';
-import { resumedElapsed } from '@/utils/stats';
+import { performedExerciseId, resumedElapsed } from '@/utils/stats';
+import {
+  dropApplies,
+  dropWeight,
+  newDrops,
+  rampBaseWeight,
+  rampStepWeight,
+  segmentFinished,
+} from '@/utils/gymExecution';
 import { migrateRecord } from '@/db/migrations';
 import { prescriptionGroups } from '@/utils/workoutExecution';
 import { EXERCISES, exerciseName } from '@/data/exercises';
-import { bandName } from '@/utils/doubleProgression';
+import { bandName, previousResult, setHint } from '@/utils/doubleProgression';
 import type { BandLabels } from '@/utils/doubleProgression';
 import type {
   ExercisePrescription,
@@ -17,6 +25,7 @@ import type {
 } from '@/types';
 import {
   canonical,
+  WATCH_ALL_FIELDS,
   WATCH_SET_FIELDS,
   watchCommandSchema,
   watchMutationV2Schema,
@@ -29,11 +38,12 @@ import type {
   WatchResult,
   WatchResultV2,
   WatchSetState,
+  WatchSetStateExt,
   WatchSnapshot,
   WatchSnapshotV2,
   WatchStepV2,
 } from './protocol';
-import { mergeFields } from './mutations';
+import { mergeFields, same } from './mutations';
 import {
   getReview,
   newReview,
@@ -69,11 +79,91 @@ export function setState(set: SetResult): WatchSetState {
   };
 }
 
+/** Base state plus every protocol-3 extension field (phone-side merge view). */
+export function setStateExt(set: SetResult): Required<WatchSetStateExt> {
+  const drop = set.drops?.[0];
+  return {
+    ...setState(set),
+    durationSeconds: set.durationSeconds ?? null,
+    durationLeft: set.durationLeft ?? null,
+    durationRight: set.durationRight ?? null,
+    dropWeight: drop?.weight ?? null,
+    dropReps: drop?.reps ?? null,
+    dropRir: drop?.rir ?? null,
+    dropCompleted: drop?.completed ?? false,
+    avgHeartRate: set.avgHeartRate ?? null,
+    maxHeartRate: set.maxHeartRate ?? null,
+  };
+}
+
+const DROP_KEYS = ['dropWeight', 'dropReps', 'dropRir', 'dropCompleted'] as const;
+const EXT_SET_KEYS = [
+  'durationSeconds',
+  'durationLeft',
+  'durationRight',
+  'avgHeartRate',
+  'maxHeartRate',
+] as const;
+
+/** Writes merged wire fields back onto a SetResult; `drop*` become `drops[0]`. */
+export function applySetFields(set: SetResult, fields: Record<string, unknown>): SetResult {
+  const next: SetResult = { ...set };
+  for (const field of WATCH_SET_FIELDS)
+    if (field in fields) (next as Record<string, unknown>)[field] = fields[field];
+  for (const field of EXT_SET_KEYS)
+    if (field in fields) (next as Record<string, unknown>)[field] = fields[field] ?? null;
+  if (DROP_KEYS.some((key) => key in fields)) {
+    const old = set.drops?.[0];
+    const drop = {
+      weight: (('dropWeight' in fields ? fields.dropWeight : old?.weight) ?? null) as number | null,
+      reps: (('dropReps' in fields ? fields.dropReps : old?.reps) ?? null) as number | null,
+      rir: (('dropRir' in fields ? fields.dropRir : old?.rir) ?? null) as number | null,
+      completed: Boolean('dropCompleted' in fields ? fields.dropCompleted : old?.completed),
+    };
+    const empty = drop.weight == null && drop.reps == null && drop.rir == null && !drop.completed;
+    const rest = set.drops?.slice(1) ?? [];
+    // An undone (empty) only drop leaves no trace, so history matches a set that never dropped.
+    if (empty && rest.length === 0) delete next.drops;
+    else next.drops = [drop, ...rest];
+  }
+  return next;
+}
+
+/**
+ * A working set completed on the watch owes this week's drop just as one ticked on
+ * the phone does, so the exercise stays open and the phone shows the drop row. The
+ * weight is left blank: a prefilled weight would make the watch's later drop edit
+ * (whose `expected` may predate this commit) look like a field conflict.
+ */
+export function withOwedDrop(
+  prescription: Pick<ExercisePrescription, 'dropSet'>,
+  exercise: ExerciseResult,
+  set: SetResult,
+): SetResult {
+  const dropSet = prescription.dropSet;
+  if (!dropSet || !set.completed || set.isWarmUp || set.drops !== undefined) return set;
+  const workingIndex = exercise.sets
+    .filter((row) => !row.isWarmUp)
+    .findIndex((row) => row.id === set.id);
+  if (workingIndex < 0 || !dropApplies(prescription, workingIndex)) return set;
+  return { ...set, drops: newDrops(null, dropSet, null) };
+}
+
+/** Entry styles the watch can log: v2 peers know reps only; protocol 3 adds timed sides and walks. */
+export const WATCH_STYLES_V2 = ['reps', 'repsPerSide'];
+export const WATCH_STYLES_EXT = [...WATCH_STYLES_V2, 'timePerSide', 'intervals'];
+
 type StepV1 = WatchSnapshot['steps'][number];
 interface OrderedStep {
   step: StepV1;
   prescription: ExercisePrescription;
   group: number;
+  set: SetResult;
+  result: ExerciseResult;
+  /** 0-based index among the prescription's ramp sets; -1 for working sets. */
+  rampIndex: number;
+  /** 1-based working position; 0 for ramp sets. */
+  working: number;
 }
 
 /** Same consecutive block/superset boundaries as the phone's exercise cards. */
@@ -86,9 +176,17 @@ function orderedSteps(day: WorkoutDay, session: WorkoutSession, unit: 'kg' | 'lb
     const exerciseId = result.substitutionExerciseId ?? result.exerciseId;
     const def = EXERCISES.find((exercise) => exercise.id === exerciseId);
     const working = result.sets.filter((row) => !row.isWarmUp);
+    const ramps = result.sets.filter((row) => row.isWarmUp);
+    const rampIndex = set.isWarmUp ? ramps.indexOf(set) : -1;
+    // A rest timer follows the LAST ramp set only (rampRestSeconds); none between ramp sets.
+    const rampRest = set.isWarmUp && rampIndex === ramps.length - 1 ? (p.rampRestSeconds ?? 0) : 0;
     steps.push({
       prescription: p,
       group,
+      set,
+      result,
+      rampIndex,
+      working: set.isWarmUp ? 0 : working.indexOf(set) + 1,
       step: {
         setId: set.id!,
         prescriptionId: p.id,
@@ -104,7 +202,7 @@ function orderedSteps(day: WorkoutDay, session: WorkoutSession, unit: 'kg' | 'lb
         target: result.plannedReps,
         recommendedWeight: result.recommendedWeight,
         band: set.band ?? null,
-        restAfter: set.isWarmUp ? 0 : rest,
+        restAfter: set.isWarmUp ? rampRest : rest,
         supported: ['reps', 'repsPerSide'].includes(p.entryStyle),
         actual: setState(set),
       },
@@ -140,6 +238,79 @@ export function executionSteps(
   return orderedSteps(day, session, unit).map((row) => row.step);
 }
 
+/** The exercise's last logged result in earlier sessions of the same plan, or null. */
+export type PreviousFor = (exerciseId: string) => ExerciseResult | null;
+
+/**
+ * Protocol 3 additions for one step: prescriptions the watch needs and the matching actual fields.
+ * Suggested ramp and drop weights use the phone's own rules (rampBaseWeight / dropWeight with the
+ * previous session as fallback), so both screens show the same "≈ weight".
+ */
+function stepExtension(row: OrderedStep, previousFor?: PreviousFor): Partial<WatchStepV2> {
+  const { prescription: p, set, step, result } = row;
+  const ext: Partial<WatchStepV2> = {};
+  const full = setStateExt(set);
+  const actual: WatchSetStateExt = { ...step.actual };
+  const previous = previousFor?.(performedExerciseId(result)) ?? null;
+  const plan = row.rampIndex >= 0 ? p.rampPlan?.[row.rampIndex] : undefined;
+  if (plan) {
+    ext.ramp = {
+      reps: plan.reps,
+      percent: plan.percent,
+      note: plan.note?.slice(0, 120) ?? null,
+      weight: rampStepWeight(plan, rampBaseWeight(result, previous), p.weightIncrement),
+    };
+  }
+  if (p.dropSet && row.working === p.dropSet.setNumber) {
+    // As the phone's "next up" line: today's weight, else last time's same set, else the plan's.
+    const base = set.weight ?? setHint(previous, row.working - 1)?.weight ?? step.recommendedWeight;
+    ext.drop = {
+      drops: p.dropSet.drops,
+      reductionPercent: p.dropSet.reductionPercent,
+      repsLow: p.dropSet.repsLow,
+      repsHigh: p.dropSet.repsHigh,
+      targetRir: p.dropSet.targetRir,
+      weight: dropWeight(base, p.dropSet, p.weightIncrement),
+    };
+    for (const key of DROP_KEYS) (actual as Record<string, unknown>)[key] = full[key];
+  }
+  if (p.entryStyle === 'timePerSide') {
+    ext.timed = { low: p.durationSecondsLow ?? null, high: p.durationSecondsHigh ?? null };
+    actual.durationLeft = full.durationLeft;
+    actual.durationRight = full.durationRight;
+  }
+  if (p.entryStyle === 'intervals' && p.intervals) {
+    const segment = (s: NonNullable<ExercisePrescription['intervals']>['work']) => ({
+      seconds: s.seconds,
+      label: s.label.slice(0, 40),
+      rpeLow: s.rpeLow,
+      rpeHigh: s.rpeHigh,
+    });
+    ext.intervals = {
+      warmUpSeconds: p.intervals.warmUpSeconds,
+      cycles: p.intervals.cycles,
+      work: segment(p.intervals.work),
+      recover: segment(p.intervals.recover),
+      coolDownSeconds: p.intervals.coolDownSeconds,
+    };
+    actual.durationSeconds = full.durationSeconds;
+    actual.avgHeartRate = full.avgHeartRate;
+    actual.maxHeartRate = full.maxHeartRate;
+  }
+  ext.actual = actual;
+  // Walks need their plan; timed sides need nothing more than the two duration fields.
+  ext.supported =
+    WATCH_STYLES_EXT.includes(p.entryStyle) && (p.entryStyle !== 'intervals' || !!p.intervals);
+  return ext;
+}
+
+export interface StepOptions {
+  bandLabels?: BandLabels;
+  reviewSetIds?: ReadonlySet<string>;
+  /** The watch listed protocol 3: add ramp/drop/timed/interval extensions. */
+  extended?: boolean;
+}
+
 /** v1 ordering plus superset slot, group index, band display label and review flag. */
 export function executionStepsV2(
   day: WorkoutDay,
@@ -147,17 +318,23 @@ export function executionStepsV2(
   unit: 'kg' | 'lb',
   bandLabels?: BandLabels,
   reviewSetIds: ReadonlySet<string> = new Set(),
+  extended = false,
+  previousFor?: PreviousFor,
 ): WatchStepV2[] {
-  return orderedSteps(day, session, unit).map(({ step, prescription, group }) => ({
-    ...step,
-    slot: prescription.slot?.slice(0, 8) ?? null,
-    group,
-    bandLabel:
-      step.band && step.band !== 'none'
-        ? bandName(step.band as Parameters<typeof bandName>[0], bandLabels).slice(0, 40)
-        : null,
-    review: reviewSetIds.has(step.setId),
-  }));
+  return orderedSteps(day, session, unit).map((row) => {
+    const { step, prescription, group } = row;
+    return {
+      ...step,
+      slot: prescription.slot?.slice(0, 8) ?? null,
+      group,
+      bandLabel:
+        step.band && step.band !== 'none'
+          ? bandName(step.band as Parameters<typeof bandName>[0], bandLabels).slice(0, 40)
+          : null,
+      review: reviewSetIds.has(step.setId),
+      ...(extended ? stepExtension(row, previousFor) : {}),
+    };
+  });
 }
 
 interface SnapshotSource {
@@ -225,6 +402,8 @@ export interface SnapshotV2Options {
   phone: WatchSnapshotV2['phone'];
   /** Phone stopwatch running at capture; defaults to the saved stopwatch state. */
   elapsedRunning?: boolean;
+  /** The watch's hello lists protocol 3 (Phase 4 step extensions). */
+  extended?: boolean;
 }
 
 function liveSet(session: WorkoutSession, setId: string) {
@@ -244,6 +423,12 @@ export async function createWatchSnapshotV2(
     const { session, day, settings, epoch, sequences, controlRevision } =
       await snapshotSource(sessionId);
     const reviews = (await openReviews(sessionId)).slice(0, 50);
+    // Same history the workout screen uses: earlier sessions of this plan only.
+    const prior = options.extended
+      ? (await db.sessions.where('planId').equals(session.planId).toArray()).filter(
+          (s) => s.id !== session.id && s.startedAt < session.startedAt,
+        )
+      : [];
     const capturedAtWall = Date.now();
     const parsed = watchSnapshotV2Schema.safeParse({
       protocolVersion: 2,
@@ -269,10 +454,16 @@ export async function createWatchSnapshotV2(
           code: review.code,
           reason: review.reason.slice(0, 512),
           fields: allReviewFields(review)
-            .filter((row) => (WATCH_SET_FIELDS as readonly string[]).includes(row.field))
+            .filter((row) =>
+              (
+                (options.extended ? WATCH_ALL_FIELDS : WATCH_SET_FIELDS) as readonly string[]
+              ).includes(row.field),
+            )
             .map((row) => ({
               field: row.field,
-              phone: live ? ((live as Record<string, unknown>)[row.field] ?? null) : row.phone,
+              phone: live
+                ? ((setStateExt(live) as Record<string, unknown>)[row.field] ?? null)
+                : row.phone,
               requested: row.requested,
               conflict: row.conflict,
             })),
@@ -285,6 +476,8 @@ export async function createWatchSnapshotV2(
         settings?.weightUnit ?? 'lb',
         settings?.bandLabels,
         new Set(reviews.map((review) => review.setId)),
+        options.extended ?? false,
+        (exerciseId) => previousResult(prior, exerciseId),
       ),
     });
     if (!parsed.success) throw new Error(UNDISPLAYABLE);
@@ -389,7 +582,7 @@ export async function applyWatchCommand(commandId: string, input: unknown): Prom
         const nextExercise = {
           ...exercise,
           sets,
-          completed: working.length > 0 && working.every((row) => row.completed),
+          completed: working.length > 0 && working.every(segmentFinished),
         };
         const next = {
           ...session,
@@ -577,9 +770,9 @@ async function decideMutation(mutation: WatchMutationV2, last: number): Promise<
   if (performed(exercise) !== target.exerciseId)
     return refuse('conflict', 'exerciseChanged', [], performed(exercise));
   if (exercise.skippedReason) return refuse('rejected', 'exerciseSkipped');
-  if (!['reps', 'repsPerSide'].includes(prescription.entryStyle))
+  if (!WATCH_STYLES_EXT.includes(prescription.entryStyle))
     return refuse('rejected', 'unsupportedStyle');
-  const current = setState(set);
+  const current = setStateExt(set);
   const merged = mergeFields(current, mutation.expected, mutation.changes);
   if (merged.outcome === 'conflict')
     return refuse(
@@ -589,7 +782,15 @@ async function decideMutation(mutation: WatchMutationV2, last: number): Promise<
     );
   if (resolving) await resolveReviewRecord(resolving.id, 'applied', 'watch');
   if (merged.outcome === 'noop') return base('committed', 'noop', revision);
-  const sets = exercise.sets.map((row) => (row.id === set.id ? { ...row, ...merged.result } : row));
+  // Only the fields the merge changed, so untouched optional fields stay absent.
+  const applied = Object.fromEntries(
+    Object.entries(merged.result).filter(
+      ([key, value]) => !same(value, (current as Record<string, unknown>)[key]),
+    ),
+  );
+  const sets = exercise.sets.map((row) =>
+    row.id === set.id ? withOwedDrop(prescription, exercise, applySetFields(row, applied)) : row,
+  );
   const working = sets.filter((row) => !row.isWarmUp);
   await db.sessions.put({
     ...session,
@@ -597,7 +798,7 @@ async function decideMutation(mutation: WatchMutationV2, last: number): Promise<
     updatedAt: nowIso(),
     results: session.results.map((row) =>
       row.prescriptionId === exercise.prescriptionId
-        ? { ...exercise, sets, completed: working.length > 0 && working.every((s) => s.completed) }
+        ? { ...exercise, sets, completed: working.length > 0 && working.every(segmentFinished) }
         : row,
     ),
   });

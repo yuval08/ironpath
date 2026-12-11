@@ -15,6 +15,19 @@ import org.json.JSONObject;
 public final class MutationRules {
     public static final List<String> WATCH_SET_FIELDS = Collections.unmodifiableList(Arrays.asList(
         "completed", "reps", "repsLeft", "repsRight", "weight", "rpe", "rir"));
+    /**
+     * Protocol 3 extension fields (src/watch/protocol.ts WATCH_EXT_FIELDS). They appear in a step's actual only
+     * when that step needs them; drop* map to SetResult.drops[0] on the phone.
+     */
+    public static final List<String> EXT_FIELDS = Collections.unmodifiableList(Arrays.asList(
+        "durationSeconds", "durationLeft", "durationRight", "dropWeight", "dropReps", "dropRir", "dropCompleted",
+        "avgHeartRate", "maxHeartRate"));
+    /** Base fields then extension fields: every field a mutation, review or result may name. */
+    public static final List<String> ALL_FIELDS;
+    static {
+        java.util.ArrayList<String> all = new java.util.ArrayList<>(WATCH_SET_FIELDS); all.addAll(EXT_FIELDS);
+        ALL_FIELDS = Collections.unmodifiableList(all);
+    }
     public static final List<String> OPS = Collections.unmodifiableList(Arrays.asList("complete", "edit", "undo", "resolve"));
 
     private MutationRules() { }

@@ -285,6 +285,80 @@ describe('workout completion failure recovery', () => {
   });
 });
 
+describe('drop segments gate the rest (Phase 4)', () => {
+  it('starts no rest on the working set, rests on the drop, and un-ticking the drop skips it', async () => {
+    const owner = makePlan();
+    const prescription = {
+      ...owner.weeks[0]!.days[0]!.prescriptions[0]!,
+      restSeconds: 60,
+      weightIncrement: 5,
+      dropSet: {
+        setNumber: 2,
+        drops: 1,
+        reductionPercent: 25,
+        repsLow: 8,
+        repsHigh: 12,
+        targetRir: 1,
+        restBeforeDropSeconds: 0,
+      },
+    };
+    owner.weeks[0]!.days[0]!.prescriptions[0] = prescription;
+    const stored = (await db.sessions.get('session_test'))!;
+    const session = {
+      ...stored,
+      syncRevision: 0,
+      warmUpCompletedAt: new Date().toISOString(),
+      results: [
+        makeResult(
+          prescription.exerciseId,
+          [
+            { id: 'set-1', completed: true, reps: 10, weight: 60 },
+            { id: 'set-2', completed: false, reps: null, weight: 60 },
+          ],
+          { prescriptionId: prescription.id, completed: false },
+        ),
+      ],
+    };
+    await db.sessions.put(session);
+    await db.plans.put(owner);
+    // Keep the card open once the drop finishes the exercise.
+    mocks.data = {
+      plan: owner,
+      settings: makeSettings({ autoCollapseCompleted: false }),
+      sessions: [session],
+    };
+    const ui = await render(false);
+    const press = async (label: string) => {
+      for (let i = 0; i < 20 && !ui.host.querySelector(`[aria-label="${label}"]`); i++)
+        await act(async () => new Promise((resolve) => setTimeout(resolve, 25)));
+      await act(async () =>
+        ui.host.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click(),
+      );
+    };
+    const resting = () => ui.host.querySelector('.rest-overlay') != null;
+
+    await press('Mark set 2 of 2 complete');
+    expect(resting()).toBe(false);
+    await press('Mark set 2 drop complete');
+    expect(resting()).toBe(true);
+    await press('Mark set 2 drop incomplete');
+    expect(resting()).toBe(false);
+    await act(async () => {
+      await editorSettled();
+    });
+    const saved = (await db.sessions.get('session_test'))!;
+    expect(saved.results[0]!.sets[1]).toMatchObject({ completed: true, weight: 60 });
+    expect(saved.results[0]!.sets[1]!.drops).toEqual([
+      { weight: 45, reps: null, rir: null, completed: false },
+    ]);
+  });
+});
+
+/** Lets the editor's FIFO commit chain reach the database. */
+async function editorSettled() {
+  for (let i = 0; i < 10; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+}
+
 describe('finish waits on the watch with visible progress', () => {
   const saveButton = () => document.querySelector<HTMLButtonElement>('.sheet .btn.primary')!;
 

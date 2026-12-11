@@ -106,10 +106,16 @@ export function scheduleNativeRestAlert(
   });
 }
 
+const INTERVAL_BASE_ID = 71100;
+/** 5 cycles need 11 transitions; leave room for longer plans. */
+const INTERVAL_MAX_ALERTS = 60;
+
 export function listenForNativeRestNotification(): () => void {
   if (!nativeRestNotificationsSupported()) return () => {};
   const listener = LocalNotifications.addListener('localNotificationActionPerformed', (event) => {
-    if (event.notification.id !== REST_ID && event.notification.id !== TEST_ID) return;
+    const id = event.notification.id;
+    const interval = id >= INTERVAL_BASE_ID && id < INTERVAL_BASE_ID + INTERVAL_MAX_ALERTS;
+    if (id !== REST_ID && id !== TEST_ID && !interval) return;
     try {
       const target = new URL(event.notification.extra?.url);
       const app = new URL(import.meta.env.BASE_URL, location.href);
@@ -126,4 +132,70 @@ export function listenForNativeRestNotification(): () => void {
   return () => {
     void listener.then((handle) => handle?.remove()).catch(() => {});
   };
+}
+
+/* ---- interval walking: every segment transition scheduled upfront ---- */
+
+const INTERVAL_IDS = Array.from({ length: INTERVAL_MAX_ALERTS }, (_, i) => INTERVAL_BASE_ID + i);
+
+export interface ScheduledIntervalAlert {
+  /** Epoch ms. */
+  at: number;
+  title: string;
+  body: string;
+}
+
+export function cancelNativeIntervalAlerts(): Promise<boolean> {
+  if (!nativeRestNotificationsSupported()) return Promise.resolve(false);
+  return enqueue(async () => {
+    await clearRestAlert(INTERVAL_IDS);
+    return true;
+  });
+}
+
+/**
+ * Replaces any scheduled interval alerts with `alerts` (past ones are skipped), so
+ * transitions still buzz with the screen locked and JS suspended.
+ */
+export function scheduleNativeIntervalAlerts(
+  alerts: readonly ScheduledIntervalAlert[],
+  url: string,
+): Promise<boolean> {
+  if (!nativeRestNotificationsSupported()) return Promise.resolve(false);
+  return enqueue(async () => {
+    await clearRestAlert(INTERVAL_IDS);
+    const now = Date.now();
+    const pending = alerts
+      .filter((a) => Number.isFinite(a.at) && a.at > now)
+      .slice(0, INTERVAL_MAX_ALERTS);
+    if (pending.length === 0) return true;
+    // Never let schedule() trigger a permission/settings prompt from a timer.
+    if ((await nativeRestPermission()) !== 'granted') return false;
+    const exact = await exactRestAlarmsAllowed();
+    if (Capacitor.getPlatform() === 'android') {
+      await LocalNotifications.createChannel({
+        id: CHANNEL_ID,
+        name: 'Rest timer',
+        description: 'Alerts when your workout rest ends',
+        importance: 4,
+        vibration: true,
+        visibility: 1,
+      });
+    }
+    await LocalNotifications.schedule({
+      notifications: pending.map((alert, i) => ({
+        id: INTERVAL_BASE_ID + i,
+        title: alert.title,
+        body: alert.body,
+        channelId: CHANNEL_ID,
+        smallIcon: 'ic_stat_rest',
+        iconColor: '#0f766e',
+        schedule: { at: new Date(alert.at), allowWhileIdle: true },
+        isExactNotification: exact === true,
+        autoCancel: true,
+        extra: { url },
+      })),
+    });
+    return true;
+  });
 }

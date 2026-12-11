@@ -1,5 +1,6 @@
 import Dexie, { type Table } from 'dexie';
 import type {
+  BodyComposition,
   FinalAssessment,
   ImportedWeight,
   PersonalRecord,
@@ -22,6 +23,7 @@ export class ResilienceDB extends Dexie {
   suggestions!: Table<ProgressionSuggestion, string>;
   assessments!: Table<FinalAssessment, string>;
   importedWeights!: Table<ImportedWeight, string>;
+  bodyComposition!: Table<BodyComposition, string>;
   meta!: Table<MetaRow, string>;
 
   // The app is now Ironpath, but the IndexedDB name stays 'movement-resilience':
@@ -55,6 +57,19 @@ export class ResilienceDB extends Dexie {
       suggestions: 'id, exerciseId, status',
       assessments: 'id, planId, date',
       importedWeights: 'id, sourceExerciseName, mappedExerciseId',
+      meta: 'key',
+    });
+    // v3 — schema v8 (Phase 4): body-composition measurements. Additive; no
+    // existing table changes, so no upgrade function is needed.
+    this.version(3).stores({
+      plans: 'id, startDate, currentWeek, programId, archived',
+      sessions: 'id, planId, dayId, date, status, weekNumber, dayType',
+      personalRecords: 'id, kind, date',
+      settings: 'id',
+      suggestions: 'id, exerciseId, status',
+      assessments: 'id, planId, date',
+      importedWeights: 'id, sourceExerciseName, mappedExerciseId',
+      bodyComposition: 'id, date, source',
       meta: 'key',
     });
   }

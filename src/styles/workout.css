@@ -198,3 +198,175 @@
   width: 1.4em;
   color: var(--text-dim);
 }
+
+/* --- interval walking (Phase 4) ----------------------------------- */
+
+/* Full card width, readable at arm's length on a treadmill console. */
+.interval-walk {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.interval-segment {
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  padding: 16px;
+  text-align: center;
+}
+
+.interval-walk.kind-work .interval-segment {
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+  border-color: var(--accent);
+}
+
+.interval-walk.kind-recover .interval-segment {
+  background: color-mix(in srgb, var(--green) 10%, var(--surface));
+}
+
+.interval-walk.status-paused .interval-segment {
+  opacity: 0.75;
+}
+
+.interval-title {
+  font-size: 1.35rem;
+  font-weight: 800;
+}
+
+.interval-detail {
+  color: var(--text-dim);
+  font-weight: 600;
+  margin-top: 2px;
+}
+
+.interval-clock {
+  font-size: clamp(3.5rem, 22vw, 6rem);
+  font-weight: 800;
+  line-height: 1.05;
+  font-variant-numeric: tabular-nums;
+  margin: 8px 0;
+}
+
+.interval-progress {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.interval-progress span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.25s linear;
+}
+
+.interval-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin-top: 10px;
+  font-size: 0.85rem;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.interval-paused {
+  margin-top: 8px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--yellow);
+}
+
+.interval-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.interval-controls .btn {
+  flex: 1 1 140px;
+  min-height: var(--tap);
+}
+
+.interval-keep-on {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.interval-keep-on input {
+  width: auto;
+  min-height: 0;
+}
+
+.interval-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+}
+
+.interval-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.interval-form-title {
+  font-weight: 700;
+}
+
+.interval-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: flex-start;
+}
+
+/* --- prescribed ramp steps + drop segments (Phase 4) ---------------- */
+
+/* "12 reps @ 40% ≈ 55 lb" over a ramp row. */
+.set-caption {
+  margin: 4px 0 2px 29px;
+  font-weight: 600;
+}
+
+.ramp-note {
+  margin: 2px 0 0 29px;
+}
+
+/* Before its working set is ticked, the drop is a one-line promise. */
+.drop-preview {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 2px 0 6px 29px;
+}
+
+/* A drop extends its working set: indented under it, no gap, never a set of its own. */
+.drop-block {
+  margin: 0 0 8px 12px;
+  padding-left: 8px;
+  border-left: 2px solid var(--border);
+}
+
+.drop-block.pending {
+  border-left-color: var(--accent);
+}
+
+.drop-label {
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin: 4px 0 2px;
+  color: var(--text-dim);
+}
+
+.drop-block.pending .drop-label {
+  color: var(--accent);
+}

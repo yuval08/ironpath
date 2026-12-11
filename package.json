@@ -1,7 +1,7 @@
 {
   "name": "ironpath",
   "private": true,
-  "version": "1.0.8",
+  "version": "1.2.0",
   "license": "MIT",
   "type": "module",
   "scripts": {

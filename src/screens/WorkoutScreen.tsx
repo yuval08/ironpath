@@ -23,7 +23,9 @@ import {
   legacyWatchOwns,
   reconcileWatchInbox,
   releaseStaleFreeze,
+  watchHeartRateLog,
   watchSelection,
+  withHeartRateSamples,
   WatchReviewRequiredError,
   WatchTimeoutError,
   WatchUnavailableError,
@@ -33,7 +35,8 @@ import { recordDebugDiagnostic, recordJsDiagnostic } from '@/watch/diagnostics';
 import { useSessionEditor } from '@/state/useSessionEditor';
 import { WatchWorkoutHandoff } from '@/components/WatchWorkoutHandoff';
 import { prescriptionGroups } from '@/utils/workoutExecution';
-import { nextUp } from '@/utils/nextUp';
+import { nextUp, nextUpHeading } from '@/utils/nextUp';
+import { exerciseFinished, segmentFinished } from '@/utils/gymExecution';
 import {
   completeSession,
   currentDay,
@@ -48,6 +51,8 @@ import {
   startOrResumeSession,
 } from '@/db/repository';
 import { detectProgressions } from '@/utils/progression';
+import { closeOpenIntervalLogs } from '@/utils/intervalTimer';
+import { cancelIntervalAlerts } from '@/utils/restNotifications';
 import { programFor } from '@/data/programs';
 import {
   evaluateDoubleProgression,
@@ -225,7 +230,9 @@ export default function WorkoutScreen() {
   );
 
   // A completing set's patch id identifies the rest it starts (ExerciseCard calls
-  // onRest right after onChange); un-ticking that set skips the rest again.
+  // onRest right after onChange); un-ticking that set skips the rest again. A set
+  // that carries a drop finishes when its drop does, so that is the edge tracked:
+  // ticking the drop (or skipping it) starts the rest, un-ticking it cancels it.
   const completionOps = useRef(new Map<string, string>());
   const pendingRestSource = useRef<string | null>(null);
   const trackRestSource = (
@@ -235,15 +242,17 @@ export default function WorkoutScreen() {
   ) => {
     for (const set of next.sets) {
       const before = previous?.sets.find((row) => row.id === set.id);
-      if (!set.id || !before || before.completed === set.completed) continue;
-      if (set.completed && opId) {
+      if (!set.id || !before) continue;
+      const finished = segmentFinished(set);
+      if (segmentFinished(before) === finished) continue;
+      if (finished && opId) {
         completionOps.current.set(set.id, opId);
         pendingRestSource.current = opId;
         // Only a rest started in this same handler belongs to the set.
         queueMicrotask(() => {
           if (pendingRestSource.current === opId) pendingRestSource.current = null;
         });
-      } else if (!set.completed) {
+      } else if (!finished) {
         const source = completionOps.current.get(set.id);
         completionOps.current.delete(set.id);
         if (source && rest.remaining != null && rest.sourceOp === source) rest.stop();
@@ -271,8 +280,13 @@ export default function WorkoutScreen() {
     // Only collapse on the false -> true transition. Notes, pain, form and
     // substitution all arrive through this same handler, so re-running it on
     // every change would shut the card on the first keystroke.
-    if (next.completed && !previous?.completed && settings?.autoCollapseCompleted) {
-      const nextOpen = results.find((r) => !r.completed && !r.skippedReason);
+    // A drop still owed keeps the exercise open (exerciseFinished counts drops).
+    if (
+      exerciseFinished(next) &&
+      !(previous && exerciseFinished(previous)) &&
+      settings?.autoCollapseCompleted
+    ) {
+      const nextOpen = results.find((r) => !exerciseFinished(r) && !r.skippedReason);
       setExpanded(nextOpen?.prescriptionId ?? null);
     }
   };
@@ -370,17 +384,26 @@ export default function WorkoutScreen() {
           throw new WatchReviewRequiredError('Review the saved watch actions before finishing.');
       }
       setFinishStatus('Saving workout…');
+      // Every watch bpm reading of a walk, kept for the Health Connect HeartRateRecord.
+      const heartRateLog = await watchHeartRateLog(current.id);
       const latestSession = async () => {
         const latest = await getSession(current.id);
         if (!latest || latest.status !== 'inProgress')
           throw new Error('This workout was removed or already completed.');
-        return {
-          ...latest,
-          status: 'completed' as const,
-          completedAt: new Date().toISOString(),
-          painAfter: painDraft,
-          elapsedSeconds: elapsedRef.current,
-        };
+        // A walk still running at Finish ends now: no open span on a completed session.
+        return withHeartRateSamples(
+          closeOpenIntervalLogs(
+            {
+              ...latest,
+              status: 'completed' as const,
+              completedAt: new Date().toISOString(),
+              painAfter: painDraft,
+              elapsedSeconds: elapsedRef.current,
+            },
+            Date.now(),
+          ),
+          heartRateLog,
+        );
       };
       const draft = await latestSession();
       checkingWatch = false;
@@ -393,6 +416,8 @@ export default function WorkoutScreen() {
         finished = await completeSession(await latestSession());
       }
       step('saved');
+      // Remaining interval-walk transition alarms must not buzz after the workout is saved.
+      void cancelIntervalAlerts().catch(() => {});
       // The workout is saved; closing the watch side must not hold the screen.
       void completeFinish(current.id)
         .then(() => trace('watch closed'))
@@ -487,7 +512,7 @@ export default function WorkoutScreen() {
       verdict: verdict.status === 'ready' ? verdict : null,
     };
   });
-  const nextExercise = session.results.find((r) => !r.completed && !r.skippedReason);
+  const nextExercise = session.results.find((r) => !exerciseFinished(r) && !r.skippedReason);
   /** Reads the live session, so the set just logged already counts as done. */
   const upcoming = () => {
     const current = editor.current() ?? session;
@@ -710,9 +735,7 @@ export default function WorkoutScreen() {
           )}
           {restNext && (
             <div className="rest-next">
-              <span className="muted tiny">
-                {restNext.kind === 'set' ? 'Next set' : 'Next exercise'}
-              </span>
+              <span className="muted tiny">{nextUpHeading(restNext)}</span>
               <strong>{restNext.title}</strong>
               <span className="tiny">{restNext.detail}</span>
             </div>
@@ -824,7 +847,8 @@ async function capturePRs(session: WorkoutSession): Promise<void> {
   ) =>
     session.results
       .filter((r) => (r.substitutionExerciseId ?? r.exerciseId) === exerciseId)
-      .flatMap((r) => r.sets.filter((s) => s.completed))
+      // Working sets only: ramp sets and drop segments are never records.
+      .flatMap((r) => r.sets.filter((s) => s.completed && !s.isWarmUp))
       .reduce((max, s) => Math.max(max, pick(s) || 0), 0);
 
   const checks: [Parameters<typeof recordPR>[0], number, string][] = [

@@ -165,3 +165,179 @@ describe('compileProgram', () => {
     );
   });
 });
+
+describe('compileProgram: Phase 4 fields', () => {
+  const loaded = (extra: Record<string, unknown>) =>
+    withBlock({
+      key: 'S1',
+      label: 'Chest press',
+      restSeconds: 90,
+      exercises: [
+        {
+          exercise: 'chest-press-machine',
+          progression: 'double',
+          sets: 3,
+          reps: [8, 12],
+          rir: [1, 2],
+          loadStep: 'cable',
+          ...extra,
+        },
+      ],
+    });
+  const dropSet = {
+    weeks: [3, 4],
+    setNumber: 3,
+    drops: 1,
+    reductionPercent: 25,
+    reps: [8, 12],
+    restBeforeDropSeconds: 0,
+    rir: [1, 1],
+  };
+
+  it('compiles a ramp plan, its count and the rest after it', () => {
+    const built = compileProgram(
+      loaded({
+        ramp: [
+          { reps: 12, percent: 40 },
+          { reps: 6, percent: 65 },
+          { reps: 3, percent: 80 },
+        ],
+        rampRestSeconds: 60,
+      }),
+      'hypertrophy-14wk',
+    ).buildWeeks();
+    const block = built[1]!.days[0]!.prescriptions[0]!;
+    expect(block.rampSets).toBe(3);
+    expect(block.rampPlan).toEqual([
+      { reps: 12, percent: 40 },
+      { reps: 6, percent: 65 },
+      { reps: 3, percent: 80 },
+    ]);
+    expect(block.rampRestSeconds).toBe(60);
+    // The reload week suppresses ramps: no plan, no rest after one.
+    const reload = built[0]!.days[0]!.prescriptions[0]!;
+    expect([reload.rampSets, reload.rampPlan, reload.rampRestSeconds]).toEqual([
+      0,
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it('keeps an unloaded ramp step with a note and no percentage', () => {
+    const built = compileProgram(
+      loaded({ ramp: [{ reps: 5, note: 'More assistance' }] }),
+      'hypertrophy-14wk',
+    ).buildWeeks();
+    expect(built[1]!.days[0]!.prescriptions[0]!.rampPlan).toEqual([
+      { reps: 5, percent: null, note: 'More assistance' },
+    ]);
+  });
+
+  it('rejects a ramp count that contradicts the ramp plan', () => {
+    expect(() =>
+      compileProgram(loaded({ ramp: [{ reps: 5, percent: 50 }], rampSets: 2 }), 'hypertrophy-14wk'),
+    ).toThrow(/rampSets/);
+  });
+
+  it('compiles a drop set only in its weeks, and never when the set was capped away', () => {
+    const weeks = compileProgram(loaded({ dropSet }), 'hypertrophy-14wk').buildWeeks();
+    // Week 1 is the reload week capped to 2 sets; week 2 is not listed.
+    expect(weeks.map((w) => w.days[0]!.prescriptions[0]!.dropSet ?? null)).toEqual([
+      null,
+      null,
+      {
+        setNumber: 3,
+        drops: 1,
+        reductionPercent: 25,
+        repsLow: 8,
+        repsHigh: 12,
+        targetRir: 1,
+        restBeforeDropSeconds: 0,
+      },
+      expect.objectContaining({ setNumber: 3 }),
+    ]);
+  });
+
+  it('rejects rest before a drop, a drop beyond the working sets, or past the schedule', () => {
+    expect(() =>
+      compileProgram(
+        loaded({ dropSet: { ...dropSet, restBeforeDropSeconds: 10 } }),
+        'hypertrophy-14wk',
+      ),
+    ).toThrow(/restBeforeDropSeconds must be 0/);
+    expect(() =>
+      compileProgram(loaded({ dropSet: { ...dropSet, setNumber: 4 } }), 'hypertrophy-14wk'),
+    ).toThrow(/exceeds the 3 working sets/);
+    expect(() =>
+      compileProgram(loaded({ dropSet: { ...dropSet, weeks: [5] } }), 'hypertrophy-14wk'),
+    ).toThrow(/beyond the 4-week schedule/);
+  });
+
+  it('rejects a drop set on an unloaded movement', () => {
+    const bad = withBlock({
+      key: 'S1',
+      label: 'Knee raise',
+      restSeconds: 60,
+      exercises: [{ exercise: 'decline-knee-raise', sets: 3, reps: [12, 15], dropSet }],
+    });
+    expect(() => compileProgram(bad, 'hypertrophy-14wk')).toThrow(/not externally loaded/);
+  });
+
+  it('compiles an interval session and requires the intervals entry style with it', () => {
+    const intervals = {
+      warmUpSeconds: 300,
+      cycles: 5,
+      work: { seconds: 180, label: 'Fast walk', rpe: [6, 7] },
+      recover: { seconds: 180, label: 'Recovery walk', rpe: [3, 4] },
+      coolDownSeconds: 300,
+    };
+    const walk = (extra: Record<string, unknown>) =>
+      withBlock({
+        key: 'W',
+        label: 'Walk',
+        exercises: [
+          { exercise: 'japanese-interval-walk', sets: 1, restSeconds: 0, intervals, ...extra },
+        ],
+      });
+    const [p] = compileProgram(
+      walk({ entryStyle: 'intervals' }),
+      'hypertrophy-14wk',
+    ).buildWeeks()[1]!.days[0]!.prescriptions;
+    expect(p!.intervals).toEqual({
+      warmUpSeconds: 300,
+      cycles: 5,
+      work: { seconds: 180, label: 'Fast walk', rpeLow: 6, rpeHigh: 7 },
+      recover: { seconds: 180, label: 'Recovery walk', rpeLow: 3, rpeHigh: 4 },
+      coolDownSeconds: 300,
+    });
+    expect(() => compileProgram(walk({}), 'hypertrophy-14wk')).toThrow(/must be used together/);
+  });
+
+  it('carries an optional fixed start date and rejects a malformed one', () => {
+    expect(compileProgram(program({ startDate: '2026-12-14' }), 'hypertrophy-14wk').startDate).toBe(
+      '2026-12-14',
+    );
+    expect(compileProgram(program(), 'hypertrophy-14wk').startDate).toBeUndefined();
+    expect(() => compileProgram(program({ startDate: '14/12/2026' }), 'hypertrophy-14wk')).toThrow(
+      /yyyy-MM-dd/,
+    );
+  });
+
+  it('accepts the new full-body and cardio day slots', () => {
+    const base = program();
+    const days = (['fullA', 'cardioA', 'fullB', 'cardioB', 'fullC'] as const).map((dayType, i) => ({
+      ...base.days[0]!,
+      weekday: ['monday', 'tuesday', 'wednesday', 'thursday', 'friday'][i],
+      dayType,
+    }));
+    const built = compileProgram({ ...base, days }, 'hypertrophy-14wk');
+    expect(built.dayLabels.fullA).toBe('Upper A');
+    expect(built.buildWeeks()[0]!.days.map((d) => d.dayType)).toEqual([
+      'fullA',
+      'cardioA',
+      'fullB',
+      'cardioB',
+      'fullC',
+    ]);
+  });
+});

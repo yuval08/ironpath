@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Keep in sync with HEALTH_CONNECT_PRIVACY in src/utils/healthConnect.ts. -->
+    <string name="health_connect_privacy_title">Ironpath and Health Connect</string>
+    <string name="health_connect_privacy_body">Ironpath is a personal training log. Everything it records stays on this phone.\n\nWhat Ironpath writes to Health Connect, only after you turn on \"Sync to Health Connect\" in Settings:\n• each completed gym session as a strength-training exercise session;\n• each interval walk as a walking session with one segment per warm-up, work, recovery and cool-down interval, plus the walk distance;\n• heart rate recorded by the Ironpath watch app, when available;\n• the body-composition entries you log: weight, body fat, lean body mass and basal metabolic rate.\n\nWhat Ironpath reads from Health Connect, only when you tap \"Import weight &amp; body fat\": weight and body-fat readings, to fill in body-composition entries.\n\nIronpath has no servers, accounts, analytics or advertising. It never sends health data off this device and never shares it with anyone. Data written to Health Connect is managed by Health Connect; you can review or delete it, or withdraw Ironpath\'s access at any time, in the Health Connect app.</string>
+</resources>

@@ -26,6 +26,12 @@ public final class WorkStore implements AutoCloseable {
     static final int SCHEMA = 2;
     static final int MAX_CLOSED_SESSIONS = 20;
     static final String[] FEATURES = {"mutations2", "rest2", "diag1", "resolve1"};
+    /**
+     * Phase 4 extension level, listed in hello.protocols. Older peers accept any protocol number, so features stay
+     * unchanged (their validation rejects unknown feature names).
+     */
+    public static final int PROTOCOL_EXT = 3;
+    static final String[] STEP_EXTENSIONS = {"ramp", "drop", "timed", "intervals"};
     private final Context context;
     private final Helper helper;
     /** Tests pin the clock; production reads the device clocks. */
@@ -315,24 +321,64 @@ public final class WorkStore implements AutoCloseable {
             WorkProtocol packet = enqueueMutation(db, snapshot, step, "complete", sparse[0], sparse[1], null, null, null);
             set(db, "lastAction", new JSONObject().put("id", packet.id).put("body", packet.body).toString());
             project(db);
-            int seconds = step.getInt("restAfter");
-            JSONObject timer = rest();
-            Clock clock = new Clock(elapsed, wall, boot);
-            if (seconds > 0) {
-                JSONObject next = NextUp.compute(savedSnapshot(db), id);
-                JSONObject label = next == null ? null : new JSONObject().put("title", trim(next.getString("title"), 120)).put("text", trim(next.getString("text"), 200));
-                JSONObject candidate = RestRules.create(UUID.randomUUID().toString(), snapshot.getString("sessionId"), snapshot.getString("epoch"),
-                    "watch", device(db), packet.id, seconds * 1000L, elapsed, clock, label, snapshot.optBoolean("vibrate", true));
-                RestRules.Result started = RestRules.start(timer, candidate, elapsed);
-                set(db, "rest", started.current.toString());
-                recordRestOp(restOp(db, "start", candidate, seconds * 1000L, null, packet.id, "user", label, clock, false), started.outcome);
-            } else if (RestRules.running(timer)) {
-                if (sharedTimer(timer)) recordRestOp(restOp(db, "skip", timer, null, null, null, "zeroRest", null, clock, false), "applied");
-                set(db, "rest", (sharedTimer(timer) ? RestRules.end(timer, "skipped") : RestState.stop(timer)).toString());
-            }
+            // A scheduled drop follows at once: no rest until it is logged (logDrop starts it).
+            int seconds = dropPending(step, true) ? 0 : step.getInt("restAfter");
+            startRestAfter(db, snapshot, id, packet, seconds, elapsed, wall, boot);
             queueStatus(db);
             return packet;
         });
+    }
+    /**
+     * True when {@code step} carries a drop (protocol 3) that is not logged yet. {@code ignoreCompleted} treats the
+     * working set as about to be completed.
+     */
+    static boolean dropPending(JSONObject step, boolean ignoreCompleted) throws Exception {
+        if (!step.has("drop")) return false;
+        JSONObject actual = step.getJSONObject("actual");
+        boolean completed = ignoreCompleted || actual.optBoolean("completed");
+        return completed && !actual.optBoolean("dropCompleted");
+    }
+    /**
+     * Logs the drop segment of a completed working set (an 'edit' of the drop fields plus dropCompleted:true) and
+     * starts the set's rest, in one transaction. The drop's weight/reps never touch the working set's own values.
+     */
+    public WorkProtocol logDrop(String setId, JSONObject expected, JSONObject changes, long elapsed, long wall, int boot) throws Exception {
+        return write(db -> {
+            if (!shared(db)) throw new SyncError("legacy", "Log the drop on your phone.");
+            JSONObject snapshot = activeSnapshot(db);
+            JSONObject step = editable(db, snapshot, setId);
+            if (!step.has("drop")) throw new SyncError("invalid", "This set has no drop.");
+            if (!step.getJSONObject("actual").optBoolean("completed")) throw new SyncError("invalid", "Log the working set first.");
+            if (step.getJSONObject("actual").optBoolean("dropCompleted")) throw new SyncError("alreadyCompleted", "The drop is already logged.");
+            JSONObject withFlag = new JSONObject(changes.toString()).put("dropCompleted", true);
+            JSONObject seen = expected == null ? new JSONObject() : new JSONObject(expected.toString());
+            seen.put("dropCompleted", false);
+            JSONObject[] sparse = sparse(step.getJSONObject("actual"), seen, withFlag, false);
+            WorkProtocol packet = enqueueMutation(db, snapshot, step, "edit", sparse[0], sparse[1], null, null, null);
+            set(db, "lastAction", new JSONObject().put("id", packet.id).put("body", packet.body).toString());
+            project(db);
+            startRestAfter(db, snapshot, setId, packet, step.getInt("restAfter"), elapsed, wall, boot);
+            queueStatus(db);
+            return packet;
+        });
+    }
+    /** The local rest after a logged step (or ending a running rest when {@code seconds} is 0). */
+    private void startRestAfter(SQLiteDatabase db, JSONObject snapshot, String id, WorkProtocol packet, int seconds,
+                                long elapsed, long wall, int boot) throws Exception {
+        JSONObject timer = rest();
+        Clock clock = new Clock(elapsed, wall, boot);
+        if (seconds > 0) {
+            JSONObject next = NextUp.compute(savedSnapshot(db), id);
+            JSONObject label = next == null ? null : new JSONObject().put("title", trim(next.getString("title"), 120)).put("text", trim(next.getString("text"), 200));
+            JSONObject candidate = RestRules.create(UUID.randomUUID().toString(), snapshot.getString("sessionId"), snapshot.getString("epoch"),
+                "watch", device(db), packet.id, seconds * 1000L, elapsed, clock, label, snapshot.optBoolean("vibrate", true));
+            RestRules.Result started = RestRules.start(timer, candidate, elapsed);
+            set(db, "rest", started.current.toString());
+            recordRestOp(restOp(db, "start", candidate, seconds * 1000L, null, packet.id, "user", label, clock, false), started.outcome);
+        } else if (RestRules.running(timer)) {
+            if (sharedTimer(timer)) recordRestOp(restOp(db, "skip", timer, null, null, null, "zeroRest", null, clock, false), "applied");
+            set(db, "rest", (sharedTimer(timer) ? RestRules.end(timer, "skipped") : RestState.stop(timer)).toString());
+        }
     }
     private static String trim(String text, int max) { return text.length() > max ? text.substring(0, max) : text; }
     /** v2 'edit' of an already logged (or not yet logged) set. */
@@ -428,7 +474,10 @@ public final class WorkStore implements AutoCloseable {
         JSONObject outExpected = new JSONObject(), outChanges = new JSONObject();
         for (String field : MutationRules.ordered(changes)) {
             if (field.equals("completed")) continue;
-            if (!MutationRules.WATCH_SET_FIELDS.contains(field)) throw new SyncError("invalid", "Unknown field " + field);
+            if (MutationRules.EXT_FIELDS.contains(field)) {
+                // Only a protocol 3 phone sends extension fields in a step; anything else must not log them.
+                if (!actual.has(field)) throw new SyncError("legacy", "Update the phone app to log this on the watch.");
+            } else if (!MutationRules.WATCH_SET_FIELDS.contains(field)) throw new SyncError("invalid", "Unknown field " + field);
             Object seen = expected != null && expected.has(field) ? expected.get(field) : actual.opt(field);
             if (MutationRules.same(changes.get(field), seen)) continue;
             if (!MutationRules.same(actual.opt(field), seen)) throw new SyncError("stale", "This set changed. Select it again to review the latest values.");
@@ -613,16 +662,30 @@ public final class WorkStore implements AutoCloseable {
             db.delete("packets", "direction='out' AND type='control'", null);
             put(db, "out", peer, packet, "pending");
             set(db, "controlConfirmation", "{}");
+            // A closed workout is never re-sent to a watch whose hello changes afterwards.
+            if ("closed".equals(packet.body.optString("action"))) delete(db, "publishedFull");
             db.setTransactionSuccessful();
         } finally { db.endTransaction(); }
     }
+    /** The snapshot as {@code hello} can accept it: protocol-3 extensions stripped unless the hello lists 3. */
+    static WorkProtocol snapshotFor(WorkProtocol packet, JSONObject hello) throws Exception {
+        if (packet.version != 2 || (hello != null && extHello(hello))) return packet;
+        JSONObject plain = downgradeSnapshot(packet.body);
+        return plain == packet.body ? packet : new WorkProtocol(2, packet.id, "snapshot", plain);
+    }
     public void publish(String peer, WorkProtocol packet) throws Exception {
         if (!packet.type.equals("snapshot")) throw new IllegalArgumentException("Expected snapshot");
+        WorkProtocol original = packet;
+        JSONObject helloRow = peerHello(peer);
+        packet = snapshotFor(packet, helloRow == null ? null : helloRow.getJSONObject("hello"));
         SQLiteDatabase db = getWritableDatabase(); db.beginTransaction();
         try {
             db.delete("packets", "direction='out' AND type='snapshot'", null);
             put(db, "out", peer, packet, "pending");
             set(db, "published", packet.json().toString());
+            // The unstripped original: a later hello (watch upgraded to 0.7.0, first hello after a data clear)
+            // re-derives what that watch can accept instead of keeping a stale downgrade.
+            set(db, "publishedFull", original.json().toString());
             // A session that is selected/published again is live: rests may start for it again.
             RestCoordinator.reopenSession(this, db, packet.body.optString("sessionId", null));
             set(db, "phonePeer", peer);
@@ -815,6 +878,7 @@ public final class WorkStore implements AutoCloseable {
                     delete(db, "compat"); // a new hello can change compatibility: refresh on the next read
                     Diagnostics.record(context, "sync.hello", new JSONObject().put("data", new JSONObject().put("peerProtocols", packet.body.getJSONArray("protocols"))
                         .put("peerVersion", packet.body.getString("versionName")).put("sharedMode", sharedHello(packet.body))));
+                    if (!watch) refitPublished(db, peer, packet.body);
                     resetResend(db); // the peer (re)started: pending work goes out on the next flush
                     if (watch) queueStatus(db);
                     return null;
@@ -831,6 +895,12 @@ public final class WorkStore implements AutoCloseable {
                     }
                     put(db, "in", peer, packet, "pending");
                     return packet.acknowledgement("received", "ok", "");
+                case "heartRate":
+                    if (watch) break;
+                    if (!peer.equals(value(db, "phonePeer"))) { duplicate = true; return null; } // not our watch: ignore quietly
+                    set(db, "heartRate", new JSONObject().put("sample", packet.body).put("receivedAtWall", now().wall).put("peer", peer).toString());
+                    appendHeartRateLog(db, packet.body);
+                    return null; // live stream: never acknowledged
                 case "status":
                     if (watch) break;
                     if (!peer.equals(value(db, "phonePeer"))) return rejectStalePeer(db, packet);
@@ -855,6 +925,81 @@ public final class WorkStore implements AutoCloseable {
             mutations |= "mutations2".equals(features.optString(i)); rest |= "rest2".equals(features.optString(i));
         }
         return two && mutations && rest;
+    }
+    /**
+     * Re-derives the published snapshot for the watch's new hello. A snapshot published before the hello
+     * that lists protocol 3 was stripped of its extensions; the same packet (same id, same revision) goes out
+     * again in full so a walk day is not stuck "unsupported" until the next session revision.
+     */
+    private void refitPublished(SQLiteDatabase db, String peer, JSONObject hello) throws Exception {
+        String full = value(db, "publishedFull");
+        if (full == null || !peer.equals(value(db, "phonePeer"))) return;
+        WorkProtocol wanted = snapshotFor(WorkProtocol.decode(new JSONObject(full)), hello);
+        String text = wanted.json().toString();
+        if (text.equals(value(db, "published"))) return;
+        db.delete("packets", "direction='out' AND type='snapshot'", null);
+        put(db, "out", peer, wanted, "pending");
+        set(db, "published", text);
+        set(db, "confirmation", "{}");
+    }
+
+    /** Cap on logged bpm samples per session: a 40 min walk at one sample per 5 s is ~480. */
+    static final int HEART_RATE_LOG_MAX = 2000;
+
+    /**
+     * Keeps every streamed bpm reading of the current session (not only the latest), so the finished
+     * walk can be written to Health Connect as a HeartRateRecord even when the WebView slept through it.
+     * A new session id starts a fresh log; out-of-order or repeated readings are dropped.
+     */
+    private void appendHeartRateLog(SQLiteDatabase db, JSONObject sample) throws Exception {
+        if (sample.isNull("bpm")) return;
+        double bpm = sample.getDouble("bpm");
+        if (bpm <= 0) return;
+        String sessionId = sample.getString("sessionId");
+        JSONObject log = object(db, "heartRateLog");
+        if (log == null || !sessionId.equals(log.optString("sessionId")))
+            log = new JSONObject().put("sessionId", sessionId).put("samples", new JSONArray());
+        JSONArray samples = log.getJSONArray("samples");
+        if (samples.length() >= HEART_RATE_LOG_MAX) return;
+        long measured = sample.optLong("measuredAtWall", 0);
+        long time = measured > 0 ? measured : now().wall;
+        if (samples.length() > 0 && samples.getJSONObject(samples.length() - 1).getLong("t") >= time) return;
+        samples.put(new JSONObject().put("t", time).put("bpm", bpm)
+            .put("setId", sample.isNull("setId") ? JSONObject.NULL : sample.getString("setId")));
+        set(db, "heartRateLog", log.toString());
+    }
+
+    /** The peer's hello lists protocol 3: it accepts step extensions, extension fields and heartRate packets. */
+    public static boolean extHello(JSONObject hello) {
+        if (!sharedHello(hello)) return false;
+        JSONArray protocols = hello.optJSONArray("protocols");
+        for (int i = 0; protocols != null && i < protocols.length(); i++) if (protocols.optInt(i) == PROTOCOL_EXT) return true;
+        return false;
+    }
+    /**
+     * A v2 snapshot as a protocol-2-only watch accepts it: no step extensions, no extension fields, and the
+     * styles only protocol 3 can log marked unsupported. Returns the same object when nothing had to change.
+     */
+    static JSONObject downgradeSnapshot(JSONObject body) throws Exception {
+        if (body.optInt("protocolVersion") != 2) return body;
+        JSONObject copy = new JSONObject(body.toString());
+        JSONArray steps = copy.getJSONArray("steps");
+        for (int i = 0; i < steps.length(); i++) {
+            JSONObject step = steps.getJSONObject(i);
+            for (String key : STEP_EXTENSIONS) step.remove(key);
+            JSONObject actual = step.getJSONObject("actual");
+            for (String key : MutationRules.EXT_FIELDS) actual.remove(key);
+            String style = step.optString("entryStyle");
+            if (!style.equals("reps") && !style.equals("repsPerSide")) step.put("supported", false);
+        }
+        JSONArray reviews = copy.getJSONArray("reviews");
+        for (int i = 0; i < reviews.length(); i++) {
+            JSONArray fields = reviews.getJSONObject(i).getJSONArray("fields"), kept = new JSONArray();
+            for (int j = 0; j < fields.length(); j++)
+                if (MutationRules.WATCH_SET_FIELDS.contains(fields.getJSONObject(j).optString("field"))) kept.put(fields.get(j));
+            reviews.getJSONObject(i).put("fields", kept);
+        }
+        return copy.toString().equals(body.toString()) ? body : copy;
     }
     private JSONObject controlHigh(SQLiteDatabase db, String epoch) throws Exception {
         JSONObject high = object(db, "controlHigh");
@@ -1161,10 +1306,10 @@ public final class WorkStore implements AutoCloseable {
             .put("lastSequence", snapshot == null ? 0 : lastSequence(db, snapshot))
             .put("diagnosticsLastSeq", Diagnostics.lastSeq(context)).put("measuredAtWall", Math.max(0, now().wall));
     }
-    /** This device's hello (protocols [1,2]); version values come from the package manager. */
+    /** This device's hello (protocols [1,2,3]); version values come from the package manager. */
     public WorkProtocol hello(boolean watch, String versionName, long versionCode, boolean reply) throws Exception {
         return write(db -> new WorkProtocol(2, UUID.randomUUID().toString(), "hello", new JSONObject()
-            .put("role", watch ? "watch" : "phone").put("protocols", new JSONArray().put(1).put(2))
+            .put("role", watch ? "watch" : "phone").put("protocols", new JSONArray().put(1).put(2).put(PROTOCOL_EXT))
             .put("versionName", versionName).put("versionCode", Math.max(1, versionCode))
             .put("installId", watch ? device(db) : installId(db)).put("reply", reply).put("features", new JSONArray(FEATURES))));
     }
@@ -1321,7 +1466,9 @@ public final class WorkStore implements AutoCloseable {
             .put("published", value(db, "published") == null ? JSONObject.NULL : new JSONObject(value(db, "published")))
             .put("controlConfirmation", value(db, "controlConfirmation") == null ? JSONObject.NULL : new JSONObject(value(db, "controlConfirmation")))
             .put("canUndo", !paused(db) && value(db, "lastAction") != null).put("blocked", blocked(db))
-            .put("inbox", inbox).put("pending", pendingActions()).put("results", packets("in", "result"));
+            .put("inbox", inbox).put("pending", pendingActions()).put("results", packets("in", "result"))
+            .put("heartRate", value(db, "heartRate") == null ? JSONObject.NULL : new JSONObject(value(db, "heartRate")))
+            .put("heartRateLog", value(db, "heartRateLog") == null ? JSONObject.NULL : new JSONObject(value(db, "heartRateLog")));
         return WatchView.build(this, db, report, snapshot, clock);
     }
 

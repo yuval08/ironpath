@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 /** Bumped whenever the persisted shape changes; see src/db/migrations.ts. */
-export const SCHEMA_VERSION = 7;
+export const SCHEMA_VERSION = 8;
 
 /* ------------------------------------------------------------------ */
 /* Primitives                                                          */
@@ -24,11 +24,32 @@ export type ThemeMode = z.infer<typeof themeSchema>;
 export const weekdaySchema = z.enum(['monday', 'tuesday', 'wednesday', 'thursday', 'friday']);
 export type Weekday = z.infer<typeof weekdaySchema>;
 
-export const dayTypeSchema = z.enum(['upperA', 'lowerA', 'mobility', 'upperB', 'lowerB']);
+/**
+ * Internal day slots. They are labels for a weekday's workout, not a description
+ * of it — the day's `title` is what the user sees. The full-body and cardio slots
+ * were added for the Phase 4 core specialization program (schema v8).
+ */
+export const dayTypeSchema = z.enum([
+  'upperA',
+  'lowerA',
+  'mobility',
+  'upperB',
+  'lowerB',
+  'fullA',
+  'fullB',
+  'fullC',
+  'cardioA',
+  'cardioB',
+]);
 export type DayType = z.infer<typeof dayTypeSchema>;
 
 /** Every program the app can instantiate a plan from; see src/data/programs. */
-export const programIdSchema = z.enum(['movement-resilience', 'hypertrophy-14wk', 'custom']);
+export const programIdSchema = z.enum([
+  'movement-resilience',
+  'hypertrophy-14wk',
+  'core-specialization-9wk',
+  'custom',
+]);
 export type ProgramId = z.infer<typeof programIdSchema>;
 
 /** What a week is for — drives set scaling and the guidance copy. */
@@ -50,6 +71,8 @@ export const entryStyleSchema = z.enum([
   'distance',
   'stepsPerDirection',
   'treadmill',
+  /** A timed interval session (warm-up, work/recover cycles, cool-down); see `intervalPlanSchema`. */
+  'intervals',
 ]);
 export type EntryStyle = z.infer<typeof entryStyleSchema>;
 
@@ -144,6 +167,64 @@ export type ExerciseDefinition = z.infer<typeof exerciseDefinitionSchema>;
 /* Plan                                                                */
 /* ------------------------------------------------------------------ */
 
+/**
+ * One prescribed warm-up (ramp) set: reps at a percentage of the day's working
+ * weight. `percent` is null for unloaded ramps (an assisted pull-up warm-up uses
+ * more band assistance instead) — `note` then says what to do.
+ */
+export const rampStepSchema = z.object({
+  /** Null when the prescription gives no rep count ("one light preparation set"). */
+  reps: z.number().int().positive().nullable().default(null),
+  percent: z.number().positive().max(100).nullable().default(null),
+  note: z.string().optional(),
+});
+export type RampStep = z.infer<typeof rampStepSchema>;
+
+/**
+ * A drop segment appended to one working set, compiled per week: present only in
+ * the weeks it is scheduled. It extends the working set; it is never a set of its
+ * own and is excluded from working-set volume and progression.
+ */
+export const dropSetPrescriptionSchema = z.object({
+  /** 1-based working set the drop follows. */
+  setNumber: z.number().int().positive(),
+  /** Number of consecutive drops (the Phase 4 program uses 1). */
+  drops: z.number().int().positive(),
+  /** Load reduction per drop, in percent of the previous segment's weight (25 = -25%). */
+  reductionPercent: z.number().positive().max(100),
+  repsLow: z.number().int().nonnegative(),
+  repsHigh: z.number().int().nonnegative(),
+  targetRir: z.number().nonnegative(),
+  /** Always 0: no rest timer between the working set and its drop. */
+  restBeforeDropSeconds: z.number().int().nonnegative().default(0),
+});
+export type DropSetPrescription = z.infer<typeof dropSetPrescriptionSchema>;
+
+export const intervalSegmentSchema = z.object({
+  seconds: z.number().int().positive(),
+  label: z.string(),
+  rpeLow: z.number().nonnegative(),
+  rpeHigh: z.number().nonnegative(),
+});
+export type IntervalSegment = z.infer<typeof intervalSegmentSchema>;
+
+/**
+ * An interval session: warm-up, `cycles` x (work + recover), cool-down.
+ * Total seconds = warmUpSeconds + cycles * (work.seconds + recover.seconds) + coolDownSeconds.
+ */
+export const intervalPlanSchema = z.object({
+  warmUpSeconds: z.number().int().nonnegative(),
+  cycles: z.number().int().positive(),
+  work: intervalSegmentSchema,
+  recover: intervalSegmentSchema,
+  coolDownSeconds: z.number().int().nonnegative(),
+});
+export type IntervalPlan = z.infer<typeof intervalPlanSchema>;
+
+/** Which part of an interval session a log entry covers. */
+export const intervalSegmentKindSchema = z.enum(['warmUp', 'work', 'recover', 'coolDown']);
+export type IntervalSegmentKind = z.infer<typeof intervalSegmentKindSchema>;
+
 export const exercisePrescriptionSchema = z.object({
   id: z.string(),
   exerciseId: z.string(),
@@ -181,6 +262,14 @@ export const exercisePrescriptionSchema = z.object({
   weightIncrement: z.number().nullable().default(null),
   /** Non-working ramp sets logged before the working sets; never counted as volume. */
   rampSets: z.number().int().default(0),
+  /** Per-ramp-set reps and % of working weight. When present, `rampSets === rampPlan.length`. */
+  rampPlan: z.array(rampStepSchema).optional(),
+  /** Rest timer after the LAST ramp set, before working set 1. No timer between ramp sets. */
+  rampRestSeconds: z.number().int().nonnegative().optional(),
+  /** This week's drop segment; null/absent = no drop this week. */
+  dropSet: dropSetPrescriptionSchema.nullable().optional(),
+  /** Interval session structure for `entryStyle: 'intervals'`. */
+  intervals: intervalPlanSchema.optional(),
 });
 export type ExercisePrescription = z.infer<typeof exercisePrescriptionSchema>;
 
@@ -256,6 +345,25 @@ export type WorkoutPlan = z.infer<typeof workoutPlanSchema>;
 /* Sessions                                                            */
 /* ------------------------------------------------------------------ */
 
+/** One drop segment of a working set. The working set's own weight/reps stay on the set. */
+export const dropResultSchema = z.object({
+  weight: z.number().nullable().default(null),
+  reps: z.number().nullable().default(null),
+  rir: z.number().nullable().default(null),
+  completed: z.boolean().default(false),
+});
+export type DropResult = z.infer<typeof dropResultSchema>;
+
+/** Wall-clock record of one interval segment as performed (ISO timestamps). */
+export const intervalLogEntrySchema = z.object({
+  segment: intervalSegmentKindSchema,
+  /** 0 for warm-up/cool-down; 1..cycles for work/recover. */
+  index: z.number().int().nonnegative(),
+  startedAt: z.string(),
+  endedAt: z.string().nullable().default(null),
+});
+export type IntervalLogEntry = z.infer<typeof intervalLogEntrySchema>;
+
 export const setResultSchema = z.object({
   id: z.string().optional(),
   setNumber: z.number().int(),
@@ -274,6 +382,25 @@ export const setResultSchema = z.object({
   completed: z.boolean().default(false),
   /** Ramp/warm-up set: shown separately, excluded from volume and progression. */
   isWarmUp: z.boolean().default(false),
+  /* ---- schema v8 (Phase 4), all optional so older rows parse unchanged ---- */
+  /** Drop segments performed after this working set; never counted as volume. */
+  drops: z.array(dropResultSchema).optional(),
+  /** timePerSide: left and right holds, tracked independently. */
+  durationLeft: z.number().nullable().optional(),
+  durationRight: z.number().nullable().optional(),
+  /** Heart rate in bpm (watch sensor, Health Connect, or manual entry). */
+  avgHeartRate: z.number().nullable().optional(),
+  maxHeartRate: z.number().nullable().optional(),
+  /**
+   * Watch heart-rate readings (ISO time + bpm) logged during this set — interval walks.
+   * Written to Health Connect as a HeartRateRecord; avg/max above stay the summary.
+   */
+  heartRateSamples: z.array(z.object({ time: z.string(), bpm: z.number() })).optional(),
+  /** Intervals: segments as actually performed. */
+  intervalLog: z.array(intervalLogEntrySchema).optional(),
+  /** Intervals: treadmill speed used on the work and recover segments (km/h or mph, as entered). */
+  workSpeed: z.number().nullable().optional(),
+  recoverSpeed: z.number().nullable().optional(),
 });
 export type SetResult = z.infer<typeof setResultSchema>;
 
@@ -393,6 +520,8 @@ export const userSettingsSchema = entityBase.extend({
   autoSendToWatch: z.boolean().default(true),
   /** Verbose phone + watch diagnostics with the longer history (5000 events / 30 days per device). */
   debugLogging: z.boolean().default(true),
+  /** Phone APK: write completed workouts and body composition to Health Connect. Absent = off. */
+  healthConnectSync: z.boolean().optional(),
 });
 export type UserSettings = z.infer<typeof userSettingsSchema>;
 
@@ -439,6 +568,43 @@ export const importedWeightSchema = entityBase.extend({
 });
 export type ImportedWeight = z.infer<typeof importedWeightSchema>;
 
+/* ------------------------------------------------------------------ */
+/* Body composition                                                    */
+/* ------------------------------------------------------------------ */
+
+export const bodyCompositionSourceSchema = z.enum(['manual', 'healthConnect', 'baseline']);
+export type BodyCompositionSource = z.infer<typeof bodyCompositionSourceSchema>;
+
+/**
+ * One body-composition measurement. Mass fields (`weight`, `fatMass`,
+ * `fatFreeMass`, `muscleMass`) are in `unit`; every metric is optional because a
+ * scale, a tape measure and a BIA reading each fill a different subset.
+ */
+export const bodyCompositionSchema = entityBase.extend({
+  /** yyyy-MM-dd, local. */
+  date: z.string(),
+  unit: weightUnitSchema,
+  weight: z.number().nullable().default(null),
+  bodyFatPercent: z.number().nullable().default(null),
+  fatMass: z.number().nullable().default(null),
+  fatFreeMass: z.number().nullable().default(null),
+  muscleMass: z.number().nullable().default(null),
+  skeletalMusclePercent: z.number().nullable().default(null),
+  bmi: z.number().nullable().default(null),
+  visceralFat: z.number().nullable().default(null),
+  /** kcal/day. */
+  bmr: z.number().nullable().default(null),
+  /** Abdominal circumference at the belly button. */
+  waistCm: z.number().nullable().default(null),
+  waistToHeight: z.number().nullable().default(null),
+  heightCm: z.number().nullable().default(null),
+  notes: z.string().default(''),
+  source: bodyCompositionSourceSchema.default('manual'),
+  /** Health Connect record id when read from Health Connect, so a re-read never duplicates. */
+  healthConnectId: z.string().nullable().default(null),
+});
+export type BodyComposition = z.infer<typeof bodyCompositionSchema>;
+
 export const backupFileSchema = z.object({
   // New exports write 'ironpath'; backups made before the rename still import.
   app: z.union([z.literal('movement-resilience'), z.literal('ironpath')]),
@@ -451,6 +617,8 @@ export const backupFileSchema = z.object({
   suggestions: z.array(progressionSuggestionSchema),
   assessments: z.array(finalAssessmentSchema),
   importedWeights: z.array(importedWeightSchema),
+  /** Added in schema v8; absent from older backups, which still import. */
+  bodyComposition: z.array(bodyCompositionSchema).optional(),
 });
 export type BackupFile = z.infer<typeof backupFileSchema>;
 

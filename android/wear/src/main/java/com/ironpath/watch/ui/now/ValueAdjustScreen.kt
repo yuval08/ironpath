@@ -51,9 +51,13 @@ import kotlinx.coroutines.launch
 @Composable
 fun ValueAdjustScreen(state: WatchUiState, field: Field, onSet: (Map<Field, Double?>) -> Unit) {
     val step = state.currentStep ?: return
-    val prefill = Prefill.values(step, state.snapshot.steps)
+    val prefill = Prefill.values(step, state.snapshot.steps) + Prefill.dropValues(step, state.snapshot.steps)
     val editor = state.editor?.takeIf { it.setId == step.setId } ?: Editor.open(step)
-    val fields = if (field == Field.RepsLeft || field == Field.RepsRight) listOf(Field.RepsLeft, Field.RepsRight) else listOf(field)
+    val fields = when (field) {
+        Field.RepsLeft, Field.RepsRight -> listOf(Field.RepsLeft, Field.RepsRight)
+        Field.DurationLeft, Field.DurationRight -> listOf(Field.DurationLeft, Field.DurationRight)
+        else -> listOf(field)
+    }
     val columns = fields.map { f -> rememberColumn(step, f, editor.value(f, prefill)) }
     var focused by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
@@ -79,7 +83,7 @@ fun ValueAdjustScreen(state: WatchUiState, field: Field, onSet: (Map<Field, Doub
             if (columns.size == 1) {
                 val column = columns.single()
                 Picker(column.state, contentDescription = { column.description(step) }, modifier = pickerModifier.fillMaxWidth()) { index ->
-                    Option(column.options[index], index == column.state.selectedOptionIndex)
+                    Option(column.options[index], index == column.state.selectedOptionIndex, column.field.isDuration)
                 }
             } else {
                 PickerGroup(pickerModifier, selectedPickerState = columns[focused].state, autoCenter = false) {
@@ -92,14 +96,14 @@ fun ValueAdjustScreen(state: WatchUiState, field: Field, onSet: (Map<Field, Doub
                             modifier = Modifier.width(64.dp).then(
                                 if (focused == i) Modifier.border(BorderStroke(2.dp, MaterialTheme.colorScheme.primary), RoundedCornerShape(16.dp))
                                 else Modifier),
-                        ) { index, selected -> Option(column.options[index], selected && index == column.state.selectedOptionIndex) }
+                        ) { index, selected -> Option(column.options[index], selected && index == column.state.selectedOptionIndex, column.field.isDuration) }
                     }
                 }
             }
             // The shortcut needs its own row; compact screens skip it (the pre-fill already is the target).
             val shortcut = if (columns.size == 2) "Same both sides" to {
                 scope.launch { columns[1].scrollTo(columns[0].value) }; Unit
-            } else target(step, field)?.let { t -> "Target ${Format.number(t)}" to { scope.launch { columns[0].scrollTo(t) }; Unit } }
+            } else target(step, field)?.let { t -> "Target ${label(field, t)}" to { scope.launch { columns[0].scrollTo(t) }; Unit } }
             if (!isCompactScreen()) shortcut?.let { (label, action) ->
                 CompactButton(onClick = action, colors = ButtonDefaults.filledTonalButtonColors(), label = { Text(label) })
             }
@@ -108,9 +112,9 @@ fun ValueAdjustScreen(state: WatchUiState, field: Field, onSet: (Map<Field, Doub
 }
 
 @Composable
-private fun Option(value: Double, selected: Boolean) {
+private fun Option(value: Double, selected: Boolean, seconds: Boolean = false) {
     Text(
-        Format.number(value),
+        if (seconds) Format.seconds(value) else Format.number(value),
         style = if (selected) MaterialTheme.typography.numeralLarge else MaterialTheme.typography.numeralSmall,
         color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (selected) 1f else 0.4f),
         maxLines = 1,
@@ -125,6 +129,10 @@ private class PickerColumn(val field: Field, val options: List<Double>, val stat
         Field.RepsLeft -> "Left reps, ${Format.number(value)}"
         Field.RepsRight -> "Right reps, ${Format.number(value)}"
         Field.Reps -> "Reps, ${Format.number(value)}"
+        Field.DurationLeft -> "Left side, ${Format.number(value)} seconds"
+        Field.DurationRight -> "Right side, ${Format.number(value)} seconds"
+        Field.DropReps -> "Drop reps, ${Format.number(value)}"
+        Field.DropWeight -> "Drop weight, ${Format.number(value)} ${unitName(step.unit)}"
     }
 }
 
@@ -139,8 +147,18 @@ private fun title(step: Step, field: Field) = when (field) {
     Field.Weight -> "Weight · ${step.unit}"
     Field.RepsLeft, Field.RepsRight -> "Reps · L / R"
     Field.Reps -> "Reps"
+    Field.DurationLeft, Field.DurationRight -> "Hold · L / R"
+    Field.DropReps -> "Drop reps"
+    Field.DropWeight -> "Drop weight · ${step.unit}"
 }
 
 /** `‹ Target ›` fills the target's lower bound (reps) or the recommended weight. */
-private fun target(step: Step, field: Field): Double? =
-    if (field == Field.Weight) step.recommendedWeight else Prefill.targetReps(step.target)
+private fun target(step: Step, field: Field): Double? = when (field) {
+    Field.Weight -> step.ramp?.weight ?: step.recommendedWeight
+    Field.DurationLeft, Field.DurationRight -> step.timed?.low?.toDouble()
+    Field.DropWeight -> Prefill.dropWeight(step)
+    Field.DropReps -> step.drop?.repsLow?.toDouble()
+    else -> step.ramp?.reps?.toDouble() ?: Prefill.targetReps(step.target)
+}
+
+private fun label(field: Field, value: Double) = if (field.isDuration) Format.seconds(value) else Format.number(value)

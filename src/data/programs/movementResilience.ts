@@ -1033,6 +1033,11 @@ export const DAY_LABELS: Record<DayType, string> = {
   mobility: 'Mobility & Movement',
   upperB: 'Upper Body B',
   lowerB: 'Lower Body B',
+  fullA: 'Full Body A',
+  fullB: 'Full Body B',
+  fullC: 'Full Body C',
+  cardioA: 'Cardio A',
+  cardioB: 'Cardio B',
 };
 
 export const WEEKDAY_LABELS: Record<Weekday, string> = {

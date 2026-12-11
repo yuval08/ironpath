@@ -125,6 +125,19 @@ export function setReps(set: SetResult): number {
   return left + right;
 }
 
+/**
+ * Seconds one set was held. A per-side hold (schema v8 `durationLeft`/`durationRight`)
+ * is worth its shorter side, like `progressionReps`; older rows only carry
+ * `durationSeconds`.
+ */
+export function setDuration(set: SetResult): number | null {
+  const sides = [set.durationLeft, set.durationRight].filter(
+    (v): v is number => typeof v === 'number',
+  );
+  if (sides.length) return Math.min(...sides);
+  return set.durationSeconds ?? null;
+}
+
 export function exerciseReps(result: ExerciseResult): number {
   return workingSetsOf(result)
     .filter((s) => s.completed)
@@ -193,7 +206,7 @@ export function maxDurationForExercise(sessions: WorkoutSession[], exerciseId: s
       if (!counts(result, exerciseId)) continue;
       for (const set of workingSetsOf(result)) {
         if (!set.completed) continue;
-        max = Math.max(max, set.durationSeconds ?? 0);
+        max = Math.max(max, setDuration(set) ?? 0);
       }
     }
   }

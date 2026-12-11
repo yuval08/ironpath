@@ -28,8 +28,17 @@ object LoadSteps {
     fun repsOptions(current: Double?): List<Double> =
         withValue((0..maxOf(MAX_REPS, ceil(current ?: 0.0).toInt())).map { it.toDouble() }, current)
 
-    fun options(field: Field, step: Step, current: Double?): List<Double> =
-        if (field == Field.Weight) weightOptions(step.loadType, step.unit, current) else repsOptions(current)
+    /** 0 … 10 min in 5 s steps, plus [current] if it is off-grid. */
+    fun secondsOptions(current: Double?): List<Double> {
+        val ceiling = maxOf(600, ceil(current ?: 0.0).toInt())
+        return withValue((0..ceiling step 5).map { it.toDouble() }, current)
+    }
+
+    fun options(field: Field, step: Step, current: Double?): List<Double> = when {
+        field.isWeight -> weightOptions(step.loadType, step.unit, current)
+        field.isDuration -> secondsOptions(current)
+        else -> repsOptions(current)
+    }
 
     /** Index of [value] in [options]; empty values start at 0 (§5.2: the picker starts at 0). */
     fun indexOf(options: List<Double>, value: Double?): Int =

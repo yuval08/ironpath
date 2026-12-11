@@ -509,6 +509,8 @@ describe('Sets sheet', () => {
       'Reps (right)',
       'Band',
       'Duration (s)',
+      'Duration left (s)',
+      'Duration right (s)',
       'RIR',
       'RPE',
       'Completed',
@@ -705,5 +707,86 @@ describe('multi-plan export', () => {
     expect(summary.get('Programs exported')).toBe(
       '14-Week Hypertrophy — Upper / Lower · Movement & Joint Resilience',
     );
+  });
+});
+
+describe('Phase 4: drop segments and per-side holds', () => {
+  const corePlan = makePlan({
+    id: 'plan_core',
+    name: 'Phase 4',
+    programId: 'core-specialization-9wk',
+    weeks: PROGRAMS['core-specialization-9wk'].buildWeeks({ weightUnit: 'lb' }),
+  });
+  const week3 = corePlan.weeks[2]!;
+  const fullA = week3.days.find((d) => d.dayType === 'fullA')!;
+  const press = fullA.prescriptions.find((p) => p.exerciseId === 'chest-press-machine')!;
+  const carry = fullA.prescriptions.find((p) => p.exerciseId === 'suitcase-carry')!;
+
+  async function build() {
+    return buildWorkbook({
+      plan: corePlan,
+      sessions: [
+        makeSession({
+          planId: corePlan.id,
+          dayId: fullA.id,
+          weekNumber: 3,
+          weekday: fullA.weekday,
+          dayType: fullA.dayType,
+          date: '2026-12-28',
+          results: [
+            makeResult(
+              'chest-press-machine',
+              [
+                { reps: 12, weight: 60, rir: 2 },
+                { reps: 10, weight: 60, rir: 1 },
+                {
+                  reps: 9,
+                  weight: 60,
+                  rir: 1,
+                  drops: [{ weight: 45, reps: 10, rir: 1, completed: true }],
+                },
+              ],
+              { prescriptionId: press.id },
+            ),
+            makeResult(
+              'suitcase-carry',
+              [{ weight: 30, durationLeft: 40, durationRight: 35, durationSeconds: 35 }],
+              { prescriptionId: carry.id },
+            ),
+          ],
+        }),
+      ],
+      records: [],
+      settings: makeSettings({ weightUnit: 'lb' }),
+    });
+  }
+
+  it('gives each drop its own row under the working set, keeping both loads', async () => {
+    const rows = rowsOf((await build()).getWorksheet('Sets')!).filter((r) =>
+      r['Exercise']!.includes('Chest Press'),
+    );
+    expect(rows.map((r) => [r['Set label'], r['Set type'], r['Weight'], r['Reps']])).toEqual([
+      ['1', 'Work', '60', '12'],
+      ['2', 'Work', '60', '10'],
+      ['3', 'Work', '60', '9'],
+      ['3 drop', 'Drop', '45', '10'],
+    ]);
+  });
+
+  it('writes left and right hold times into their own columns', async () => {
+    const row = rowsOf((await build()).getWorksheet('Sets')!).find((r) =>
+      r['Exercise']!.includes('Suitcase'),
+    )!;
+    expect(row['Duration left (s)']).toBe('40');
+    expect(row['Duration right (s)']).toBe('35');
+    expect(row['Duration (s)']).toBe('35');
+  });
+
+  it('keeps drops out of the week-sheet totals but lists them', async () => {
+    const rows = rowsOf((await build()).getWorksheet('Week 3')!);
+    const pressRow = rows.find((r) => r['Exercise']!.includes('Chest Press'))!;
+    expect(pressRow['Actual weight']).toBe('60');
+    expect(pressRow['Actual reps by set']).toBe('12 · 10 · 9');
+    expect(pressRow['Drop sets']).toBe('45 × 10');
   });
 });

@@ -37,8 +37,29 @@ object Format {
     fun minutes(seconds: Double, uncertain: Boolean = false): String =
         "${if (uncertain) "~" else ""}${(seconds / 60).toLong()} min"
 
+    /** "45s", "1:05" from whole seconds; "–" when empty. */
+    fun seconds(value: Double?): String {
+        if (value == null) return "–"
+        val s = value.toLong()
+        return if (s < 60) "${s}s" else "${s / 60}:${(s % 60).toString().padStart(2, '0')}"
+    }
+
+    /** "12 reps @ 40% ≈ 25 kg" for a ramp set; "Light set" when no rep count is prescribed. */
+    fun ramp(plan: RampPlan, unit: String): String = buildString {
+        append(plan.reps?.let { "$it reps" } ?: "Light set")
+        plan.percent?.let { append(" @ ${number(it)}%") }
+        plan.weight?.let { append(" ≈ ${number(it)} $unit") }
+    }
+
+    /** "Drop −25% · 8–12 reps" */
+    fun drop(plan: DropPlan): String {
+        val reps = if (plan.repsLow == plan.repsHigh) "${plan.repsLow}" else "${plan.repsLow}–${plan.repsHigh}"
+        return "Drop −${number(plan.reductionPercent)}% · $reps reps"
+    }
+
     /** "8 × 62.5 kg", "8 / 8", "8" depending on the step's fields. */
     fun setSummary(step: Step, values: Map<Field, Double?>, withUnit: Boolean = true): String {
+        if (step.timedSides) return seconds(values[Field.DurationLeft]) + " / " + seconds(values[Field.DurationRight])
         val reps = if (step.perSide) "${number(values[Field.RepsLeft])} / ${number(values[Field.RepsRight])}"
             else number(values[Field.Reps])
         val weight = values[Field.Weight]
@@ -77,6 +98,15 @@ object Format {
         "completed" -> "Completed"
         "rpe" -> "RPE"
         "rir" -> "RIR"
+        "durationLeft" -> "Left hold"
+        "durationRight" -> "Right hold"
+        "durationSeconds" -> "Duration"
+        "dropWeight" -> "Drop weight"
+        "dropReps" -> "Drop reps"
+        "dropRir" -> "Drop RIR"
+        "dropCompleted" -> "Drop done"
+        "avgHeartRate" -> "Avg HR"
+        "maxHeartRate" -> "Max HR"
         else -> field
     }
 }

@@ -9,6 +9,7 @@ import {
   createPlanFromProgram,
   defaultStartDate,
   deletePlan,
+  initialStartDate,
   setActivePlan,
   totalSessionsFor,
 } from '@/db/repository';
@@ -164,7 +165,9 @@ export function PlanSwitcher() {
 
 function NewPlanForm({ onDone }: { onDone: (name: string) => void }) {
   const [programId, setProgramId] = useState<ProgramId>(DEFAULT_PROGRAM_ID);
-  const [startDate, setStartDate] = useState(defaultStartDate());
+  const [startDate, setStartDate] = useState(() =>
+    initialStartDate(programFor(DEFAULT_PROGRAM_ID).startDate),
+  );
   const [busy, setBusy] = useState(false);
   const program = programFor(programId);
 
@@ -183,7 +186,15 @@ function NewPlanForm({ onDone }: { onDone: (name: string) => void }) {
     <div className="stack">
       <label className="field">
         Program
-        <select value={programId} onChange={(e) => setProgramId(e.target.value as ProgramId)}>
+        <select
+          value={programId}
+          onChange={(e) => {
+            const id = e.target.value as ProgramId;
+            setProgramId(id);
+            // A program with a fixed start (Phase 4: 14 Dec 2026) prefills it.
+            setStartDate(initialStartDate(programFor(id).startDate));
+          }}
+        >
           {PROGRAM_IDS.map((id) => (
             <option key={id} value={id}>
               {PROGRAMS[id].name}

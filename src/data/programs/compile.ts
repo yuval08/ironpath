@@ -1,6 +1,8 @@
 import type {
   DayType,
+  DropSetPrescription,
   ExercisePrescription,
+  IntervalPlan,
   ProgramId,
   WeekPlan,
   WeightUnit,
@@ -31,10 +33,52 @@ const FALLBACK_DAY_LABELS: Record<DayType, string> = {
   mobility: 'Mobility',
   upperB: 'Upper B',
   lowerB: 'Lower B',
+  fullA: 'Full Body A',
+  fullB: 'Full Body B',
+  fullC: 'Full Body C',
+  cardioA: 'Cardio A',
+  cardioB: 'Cardio B',
 };
 
 function capped(base: number, cap: number | null): number {
   return cap == null ? base : Math.min(base, cap);
+}
+
+/** The drop segment for this week, or null when the week is not listed or the set was capped away. */
+function compileDropSet(
+  exercise: ProgramExerciseJson,
+  weekNumber: number,
+  sets: number,
+): DropSetPrescription | null {
+  const drop = exercise.dropSet;
+  if (drop == null || !drop.weeks.includes(weekNumber) || drop.setNumber > sets) return null;
+  return {
+    setNumber: drop.setNumber,
+    drops: drop.drops,
+    reductionPercent: drop.reductionPercent,
+    repsLow: drop.reps[0],
+    repsHigh: drop.reps[1],
+    targetRir: drop.rir[0],
+    restBeforeDropSeconds: drop.restBeforeDropSeconds,
+  };
+}
+
+function compileIntervals(exercise: ProgramExerciseJson): IntervalPlan | undefined {
+  const plan = exercise.intervals;
+  if (plan == null) return undefined;
+  const segment = (s: NonNullable<ProgramExerciseJson['intervals']>['work']) => ({
+    seconds: s.seconds,
+    label: s.label,
+    rpeLow: s.rpe[0],
+    rpeHigh: s.rpe[1],
+  });
+  return {
+    warmUpSeconds: plan.warmUpSeconds,
+    cycles: plan.cycles,
+    work: segment(plan.work),
+    recover: segment(plan.recover),
+    coolDownSeconds: plan.coolDownSeconds,
+  };
 }
 
 function unknownExercise(programId: string, where: string, id: string): Error {
@@ -81,6 +125,17 @@ function compileExercise(
   );
   // An exercise with no RIR target (prep, rep-progressed finishers) never gains one.
   const rir = week.rir != null && exercise.rir != null ? week.rir : exercise.rir;
+  // A prescribed ramp (reps + %) wins over a bare count; a phase may suppress both.
+  const rampPlan =
+    week.rampSets && exercise.ramp
+      ? exercise.ramp.map((step) => ({
+          reps: step.reps ?? null,
+          percent: step.percent ?? null,
+          ...(step.note != null ? { note: step.note } : {}),
+        }))
+      : undefined;
+  const rampSets = week.rampSets ? (rampPlan?.length ?? exercise.rampSets) : 0;
+  const intervals = compileIntervals(exercise);
 
   return {
     id: `${program.idPrefix}-w${weekNumber}-${dayType}-${exercise.exercise}-${order}`,
@@ -104,7 +159,14 @@ function compileExercise(
     targetRirHigh: rir ? rir[1] : null,
     weightIncrement:
       exercise.loadStep == null ? null : (program.loadSteps[unit][exercise.loadStep] ?? null),
-    rampSets: week.rampSets ? exercise.rampSets : 0,
+    rampSets,
+    ...(rampPlan ? { rampPlan } : {}),
+    ...(exercise.rampRestSeconds != null && rampSets > 0
+      ? { rampRestSeconds: exercise.rampRestSeconds }
+      : {}),
+    // Only exercises that can carry a drop get the key, so older programs compile unchanged.
+    ...(exercise.dropSet ? { dropSet: compileDropSet(exercise, weekNumber, sets) } : {}),
+    ...(intervals ? { intervals } : {}),
     notes: exercise.notes,
     perSide: exercise.perSide,
     optional: exercise.optional,
@@ -179,6 +241,13 @@ function assertExercisesExist(program: ProgramDefinitionJson): void {
         for (const alt of exercise.alternatives) {
           if (!EXERCISE_BY_ID[alt]) throw unknownExercise(program.id, `${where} alternative`, alt);
         }
+        const loadType = EXERCISE_BY_ID[exercise.exercise]!.loadType;
+        if (exercise.dropSet && ['bodyweight', 'band', 'none'].includes(loadType)) {
+          // A drop is a load reduction; there is nothing to reduce on an unloaded movement.
+          throw new Error(
+            `Program "${program.id}": "${exercise.exercise}" (${where}) has a drop set but is not externally loaded.`,
+          );
+        }
       }
     }
   }
@@ -236,5 +305,6 @@ export function compileProgram(raw: unknown, id: ProgramId): ProgramDefinition {
     buildWeeks,
     keyLifts: program.keyLifts,
     syncStoredPlans: true,
+    ...(program.startDate ? { startDate: program.startDate } : {}),
   };
 }
