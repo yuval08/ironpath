@@ -44,6 +44,7 @@ import type {
   WatchStepV2,
 } from './protocol';
 import { mergeFields, same } from './mutations';
+import { applyIntervalTap, intervalClock } from '@/utils/intervalTimer';
 import {
   getReview,
   newReview,
@@ -292,6 +293,8 @@ function stepExtension(row: OrderedStep, previousFor?: PreviousFor): Partial<Wat
       work: segment(p.intervals.work),
       recover: segment(p.intervals.recover),
       coolDownSeconds: p.intervals.coolDownSeconds,
+      // Protocol 4: the phone's clock, so the watch runs the same walk (stripped for older watches).
+      clock: intervalClock(set.intervalLog ?? []),
     };
     actual.durationSeconds = full.durationSeconds;
     actual.avgHeartRate = full.avgHeartRate;
@@ -772,6 +775,32 @@ async function decideMutation(mutation: WatchMutationV2, last: number): Promise<
   if (exercise.skippedReason) return refuse('rejected', 'exerciseSkipped');
   if (!WATCH_STYLES_EXT.includes(prescription.entryStyle))
     return refuse('rejected', 'unsupportedStyle');
+  if (mutation.op === 'walk') {
+    // A tap on the watch's walk: the phone's intervalLog is the one clock. Never a review.
+    const tap = mutation.walk!;
+    const log = set.intervalLog ?? [];
+    const next =
+      prescription.intervals && !set.completed
+        ? applyIntervalTap(prescription.intervals, log, tap.action, tap.atWall, Date.now())
+        : null;
+    if (!next || same(next, log)) return base('committed', 'noop', revision);
+    await db.sessions.put({
+      ...session,
+      syncRevision: revision + 1,
+      updatedAt: nowIso(),
+      results: session.results.map((row) =>
+        row.prescriptionId === exercise.prescriptionId
+          ? {
+              ...exercise,
+              sets: exercise.sets.map((row) =>
+                row.id === set.id ? { ...row, intervalLog: next } : row,
+              ),
+            }
+          : row,
+      ),
+    });
+    return base('committed', 'ok', revision + 1);
+  }
   const current = setStateExt(set);
   const merged = mergeFields(current, mutation.expected, mutation.changes);
   if (merged.outcome === 'conflict')

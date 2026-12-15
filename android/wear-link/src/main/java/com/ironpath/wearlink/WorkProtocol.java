@@ -387,7 +387,13 @@ public final class WorkProtocol {
         }
         if (step.has("intervals")) {
             JSONObject plan = step.getJSONObject("intervals");
-            keys(plan, req("warmUpSeconds", "cycles", "work", "recover", "coolDownSeconds"));
+            keys(plan, req("warmUpSeconds", "cycles", "work", "recover", "coolDownSeconds"), "clock");
+            if (plan.has("clock") && plan.get("clock") != JSONObject.NULL) {
+                JSONObject clock = plan.getJSONObject("clock");
+                keys(clock, req("activeMs", "runningSinceWall"));
+                count(clock, "activeMs");
+                if (clock.get("runningSinceWall") != JSONObject.NULL) count(clock, "runningSinceWall");
+            }
             range(plan, "warmUpSeconds", 0, 86400); range(plan, "cycles", 1, 100); range(plan, "coolDownSeconds", 0, 86400);
             for (String key : new String[]{"work", "recover"}) {
                 JSONObject segment = plan.getJSONObject(key);
@@ -432,7 +438,7 @@ public final class WorkProtocol {
     private void validateMutation() throws Exception {
         if (body.toString().getBytes(StandardCharsets.UTF_8).length > MAX_MUTATION_BYTES) throw new IllegalArgumentException("Mutation too large");
         keys(body, req("protocolVersion", "opId", "epoch", "sessionId", "deviceId", "sequence", "baseRevision", "controlRevision",
-            "op", "target", "expected", "changes", "undoOf", "resolves", "keep", "createdAtWall"));
+            "op", "target", "expected", "changes", "undoOf", "resolves", "keep", "createdAtWall"), "walk");
         if (!Integer.valueOf(2).equals(body.get("protocolVersion"))) throw new IllegalArgumentException("Unsupported mutation");
         if (!uuid(body, "opId").equals(id)) throw new IllegalArgumentException("opId must equal the packet id");
         uuid(body, "epoch"); string(body, "sessionId", 512); uuid(body, "deviceId");
@@ -446,6 +452,11 @@ public final class WorkProtocol {
         for (String key : new String[]{"undoOf", "resolves"}) if (body.get(key) != JSONObject.NULL) uuid(body, key);
         if (body.get("keep") != JSONObject.NULL) oneOf(body, "keep", "phone", "watch");
         count(body, "createdAtWall");
+        if (body.has("walk") && body.get("walk") != JSONObject.NULL) {
+            JSONObject walk = body.getJSONObject("walk");
+            keys(walk, req("action", "atWall"));
+            oneOf(walk, "action", MutationRules.WALK_ACTIONS.toArray(new String[0])); count(walk, "atWall");
+        }
         MutationRules.validateShape(body);
     }
     private void validateResultV2() throws Exception {

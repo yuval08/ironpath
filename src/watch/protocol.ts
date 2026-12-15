@@ -147,7 +147,9 @@ export const WATCH_PROTOCOL_V2 = 2;
  * extra entry never breaks a v2 pair.
  */
 export const WATCH_PROTOCOL_EXT = 3;
-export const WATCH_PROTOCOLS = [1, 2, 3] as const;
+/** 3: Phase 4 step extensions and heart rate. 4: the interval walk clock is shared (walk ops + step clock). */
+export const WATCH_PROTOCOLS = [1, 2, 3, 4] as const;
+export const WATCH_PROTOCOL_WALK = 4;
 export const WATCH_MAX_MUTATION_BYTES = 8 * 1024;
 export const WATCH_MAX_REST_BYTES = 4 * 1024;
 export const WATCH_SET_FIELDS = [
@@ -214,7 +216,13 @@ export const RESULT_CODES = [
   'stale',
 ] as const;
 export type ResultCode = (typeof RESULT_CODES)[number];
-export const MUTATION_OPS = ['complete', 'edit', 'undo', 'resolve'] as const;
+export const MUTATION_OPS = ['complete', 'edit', 'undo', 'resolve', 'walk'] as const;
+export const WALK_ACTIONS = ['start', 'pause', 'resume'] as const;
+/** Protocol 4: a start/pause/resume tap on the watch's interval walk, at the watch's wall time. */
+export const walkTapSchema = z
+  .object({ action: z.enum(WALK_ACTIONS), atWall: count })
+  .strict();
+export type WalkTap = z.infer<typeof walkTapSchema>;
 
 const uuid = z.string().uuid();
 const label = z.object({ title: z.string().max(120), text: z.string().max(200) }).strict();
@@ -291,6 +299,15 @@ export const watchStepExtShape = {
       work: intervalSegmentWire,
       recover: intervalSegmentWire,
       coolDownSeconds: z.number().int().min(0).max(86_400),
+      /**
+       * Protocol 4: the phone's walk clock. `activeMs` is the active time of closed spans;
+       * `runningSinceWall` the start of the open span (null while paused). Null before Start.
+       */
+      clock: z
+        .object({ activeMs: count, runningSinceWall: count.nullable() })
+        .strict()
+        .nullable()
+        .optional(),
     })
     .strict()
     .optional(),
@@ -354,6 +371,7 @@ type MutationShape = {
   undoOf: string | null;
   resolves: string | null;
   keep: 'phone' | 'watch' | null;
+  walk?: WalkTap | null;
 };
 
 /** Mirrored by MutationRules.validateShape in Java. */
@@ -363,8 +381,10 @@ export function mutationShapeRules(value: MutationShape, ctx: z.RefinementCtx): 
   const expectedKeys = Object.keys(value.expected).sort();
   if (changeKeys.join() !== expectedKeys.join()) fail('expected and changes keys differ');
   const empty = changeKeys.length === 0;
-  const resolvePhone = value.op === 'resolve' && value.keep === 'phone';
-  if (resolvePhone ? !empty : empty) fail(resolvePhone ? 'keep phone carries no changes' : 'empty');
+  if ((value.op === 'walk') !== (value.walk != null)) fail('walk is only for walk');
+  // A walk tap changes the clock, never set fields.
+  const noChanges = (value.op === 'resolve' && value.keep === 'phone') || value.op === 'walk';
+  if (noChanges ? !empty : empty) fail(noChanges ? 'this op carries no changes' : 'empty');
   if ((value.op === 'undo') !== (value.undoOf != null)) fail('undoOf is only for undo');
   if ((value.op === 'resolve') !== (value.resolves != null)) fail('resolves is only for resolve');
   if ((value.op === 'resolve') !== (value.keep != null)) fail('keep is only for resolve');
@@ -393,6 +413,8 @@ export const watchMutationV2Schema = z
     undoOf: uuid.nullable(),
     resolves: uuid.nullable(),
     keep: z.enum(['phone', 'watch']).nullable(),
+    /** Protocol 4, op 'walk' only. */
+    walk: walkTapSchema.nullable().optional(),
     createdAtWall: count,
   })
   .strict()

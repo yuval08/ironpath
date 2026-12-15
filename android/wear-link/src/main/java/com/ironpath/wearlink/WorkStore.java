@@ -31,6 +31,8 @@ public final class WorkStore implements AutoCloseable {
      * unchanged (their validation rejects unknown feature names).
      */
     public static final int PROTOCOL_EXT = 3;
+    /** Shared interval-walk clock: walk ops (watch → phone) and {@code intervals.clock} in snapshots. */
+    public static final int PROTOCOL_WALK = 4;
     static final String[] STEP_EXTENSIONS = {"ramp", "drop", "timed", "intervals"};
     private final Context context;
     private final Helper helper;
@@ -445,6 +447,44 @@ public final class WorkStore implements AutoCloseable {
             return packet;
         });
     }
+    /**
+     * Protocol 4: a start/pause/resume tap on the interval walk of {@code setId}, sent to the phone as a 'walk'
+     * mutation so the phone's clock follows. Returns null (nothing queued) when the phone does not share the walk
+     * clock: the watch then keeps its own timer, as before.
+     */
+    public WorkProtocol logWalk(String setId, String action, long atWall) throws Exception {
+        if (!MutationRules.WALK_ACTIONS.contains(action)) throw new SyncError("invalid", "Unknown walk action " + action);
+        if (!phoneSharesWalk()) return null;
+        return write(db -> {
+            JSONObject snapshot = activeSnapshot(db);
+            JSONObject step = editable(db, snapshot, setId);
+            if (!step.has("intervals")) throw new SyncError("invalid", "This step is not an interval walk.");
+            WorkProtocol packet = enqueueMutation(db, snapshot, step, "walk", new JSONObject(), new JSONObject(), null, null, null,
+                new JSONObject().put("action", action).put("atWall", Math.max(0, atWall)));
+            queueStatus(db);
+            return packet;
+        });
+    }
+    /** The phone's hello lists protocol 4. */
+    public boolean phoneSharesWalk() throws Exception {
+        JSONObject row = peerHello(value(getReadableDatabase(), "watchPeer"));
+        return row != null && walkHello(row.optJSONObject("hello"));
+    }
+    /**
+     * Walk-clock sync state for {@code setId}: {pending: an unanswered walk tap is queued, revision: the session
+     * revision the last committed walk tap produced}. A snapshot older than that revision predates the tap.
+     */
+    public JSONObject walkSync(String setId) throws Exception {
+        SQLiteDatabase db = getReadableDatabase();
+        boolean pending = false;
+        JSONArray rows = packets("out", "mutation");
+        for (int i = 0; i < rows.length() && !pending; i++) {
+            JSONObject body = rows.getJSONObject(i).getJSONObject("packet").optJSONObject("body");
+            pending = body != null && "walk".equals(body.optString("op"))
+                && setId.equals(body.getJSONObject("target").optString("setId"));
+        }
+        return new JSONObject().put("pending", pending).put("revision", Long.parseLong(valueOr(db, "walkRevision:" + setId, "0")));
+    }
     public void acknowledgeUpdate(String pairKey) throws Exception {
         write(db -> { set(db, "updateAck", pairKey == null ? "" : pairKey); return null; });
     }
@@ -489,6 +529,10 @@ public final class WorkStore implements AutoCloseable {
     }
     private WorkProtocol enqueueMutation(SQLiteDatabase db, JSONObject snapshot, JSONObject step, String op, JSONObject expected,
                                          JSONObject changes, String undoOf, String resolves, String keep) throws Exception {
+        return enqueueMutation(db, snapshot, step, op, expected, changes, undoOf, resolves, keep, null);
+    }
+    private WorkProtocol enqueueMutation(SQLiteDatabase db, JSONObject snapshot, JSONObject step, String op, JSONObject expected,
+                                         JSONObject changes, String undoOf, String resolves, String keep, JSONObject walk) throws Exception {
         String peer = value(db, "watchPeer");
         if (peer == null) throw new SyncError("noWorkout", "No saved workout");
         if (countAll(db, "out", "mutation") + countAll(db, "out", "command") >= MAX_QUEUED || effects(db).length() >= MAX_QUEUED) {
@@ -506,6 +550,7 @@ public final class WorkStore implements AutoCloseable {
             .put("expected", expected).put("changes", changes)
             .put("undoOf", undoOf == null ? JSONObject.NULL : undoOf).put("resolves", resolves == null ? JSONObject.NULL : resolves)
             .put("keep", keep == null ? JSONObject.NULL : keep).put("createdAtWall", Math.max(0, now().wall));
+        if (walk != null) body.put("walk", walk);
         WorkProtocol packet;
         try { packet = new WorkProtocol(2, opId, "mutation", body); }
         catch (IllegalArgumentException error) { throw new SyncError("invalid", error.getMessage()); }
@@ -669,8 +714,8 @@ public final class WorkStore implements AutoCloseable {
     }
     /** The snapshot as {@code hello} can accept it: protocol-3 extensions stripped unless the hello lists 3. */
     static WorkProtocol snapshotFor(WorkProtocol packet, JSONObject hello) throws Exception {
-        if (packet.version != 2 || (hello != null && extHello(hello))) return packet;
-        JSONObject plain = downgradeSnapshot(packet.body);
+        if (packet.version != 2 || (hello != null && walkHello(hello))) return packet;
+        JSONObject plain = hello != null && extHello(hello) ? stripWalkClock(packet.body) : downgradeSnapshot(packet.body);
         return plain == packet.body ? packet : new WorkProtocol(2, packet.id, "snapshot", plain);
     }
     public void publish(String peer, WorkProtocol packet) throws Exception {
@@ -970,11 +1015,26 @@ public final class WorkStore implements AutoCloseable {
     }
 
     /** The peer's hello lists protocol 3: it accepts step extensions, extension fields and heartRate packets. */
-    public static boolean extHello(JSONObject hello) {
+    public static boolean extHello(JSONObject hello) { return listsProtocol(hello, PROTOCOL_EXT); }
+    /** The peer's hello lists protocol 4: it shares the interval-walk clock (walk ops, intervals.clock). */
+    public static boolean walkHello(JSONObject hello) { return listsProtocol(hello, PROTOCOL_WALK); }
+    private static boolean listsProtocol(JSONObject hello, int protocol) {
         if (!sharedHello(hello)) return false;
         JSONArray protocols = hello.optJSONArray("protocols");
-        for (int i = 0; protocols != null && i < protocols.length(); i++) if (protocols.optInt(i) == PROTOCOL_EXT) return true;
+        for (int i = 0; protocols != null && i < protocols.length(); i++) if (protocols.optInt(i) == protocol) return true;
         return false;
+    }
+    /** A v2 snapshot as a protocol-3 watch accepts it: the walk clock removed. Same object when there was none. */
+    static JSONObject stripWalkClock(JSONObject body) throws Exception {
+        if (body.optInt("protocolVersion") != 2) return body;
+        JSONObject copy = new JSONObject(body.toString());
+        JSONArray steps = copy.getJSONArray("steps");
+        boolean changed = false;
+        for (int i = 0; i < steps.length(); i++) {
+            JSONObject intervals = steps.getJSONObject(i).optJSONObject("intervals");
+            if (intervals != null && intervals.has("clock")) { intervals.remove("clock"); changed = true; }
+        }
+        return changed ? copy : body;
     }
     /**
      * A v2 snapshot as a protocol-2-only watch accepts it: no step extensions, no extension fields, and the
@@ -1196,6 +1256,10 @@ public final class WorkStore implements AutoCloseable {
             if (committed && mutation.body.getString("op").equals("resolve")) {
                 mark(db, "in", "result", mutation.body.getString("resolves"), "reviewed");
             }
+            if (committed && mutation.body.getString("op").equals("walk")) {
+                String key = "walkRevision:" + mutation.body.getJSONObject("target").getString("setId");
+                set(db, key, Long.toString(Math.max(Long.parseLong(valueOr(db, key, "0")), packet.body.getLong("revision"))));
+            }
             compactResults(db);
             String state = packet.body.getString("state");
             if (!committed && !packet.body.getBoolean("review")) state = "reviewed"; // never applied, nothing to review
@@ -1306,10 +1370,10 @@ public final class WorkStore implements AutoCloseable {
             .put("lastSequence", snapshot == null ? 0 : lastSequence(db, snapshot))
             .put("diagnosticsLastSeq", Diagnostics.lastSeq(context)).put("measuredAtWall", Math.max(0, now().wall));
     }
-    /** This device's hello (protocols [1,2,3]); version values come from the package manager. */
+    /** This device's hello (protocols [1,2,3,4]); version values come from the package manager. */
     public WorkProtocol hello(boolean watch, String versionName, long versionCode, boolean reply) throws Exception {
         return write(db -> new WorkProtocol(2, UUID.randomUUID().toString(), "hello", new JSONObject()
-            .put("role", watch ? "watch" : "phone").put("protocols", new JSONArray().put(1).put(2).put(PROTOCOL_EXT))
+            .put("role", watch ? "watch" : "phone").put("protocols", new JSONArray().put(1).put(2).put(PROTOCOL_EXT).put(PROTOCOL_WALK))
             .put("versionName", versionName).put("versionCode", Math.max(1, versionCode))
             .put("installId", watch ? device(db) : installId(db)).put("reply", reply).put("features", new JSONArray(FEATURES))));
     }

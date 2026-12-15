@@ -373,3 +373,55 @@ export function closeOpenIntervalLogs<T extends WorkoutSession>(session: T, now:
     })),
   };
 }
+
+/** The walk clock as the watch receives it (protocol 4): null before Start. */
+export interface IntervalClock {
+  /** Active ms of closed spans. */
+  activeMs: number;
+  /** Start of the open span (epoch ms), null while paused or ended. */
+  runningSinceWall: number | null;
+}
+
+export function intervalClock(log: readonly IntervalLogEntry[]): IntervalClock | null {
+  if (log.length === 0) return null;
+  const last = log[log.length - 1]!;
+  const runningSinceWall = last.endedAt == null ? toMs(last.startedAt) : null;
+  const closed = log.filter((e) => e.endedAt != null);
+  return {
+    activeMs: Math.max(0, Math.round(intervalElapsedMs(closed, 0))),
+    runningSinceWall: runningSinceWall == null ? null : Math.max(0, Math.round(runningSinceWall)),
+  };
+}
+
+/**
+ * Applies a start/pause/resume tap from the other device (the watch) at its own time `atWall`,
+ * clamped between the log's last span edge and `now`. Returns null when it changes nothing:
+ * a start once started (the clock already here wins), a pause while not running, a resume while
+ * not paused.
+ */
+export function applyIntervalTap(
+  plan: IntervalPlan,
+  log: readonly IntervalLogEntry[],
+  action: 'start' | 'pause' | 'resume',
+  atWall: number,
+  now: number,
+): IntervalLogEntry[] | null {
+  const lastEdge = log.reduce(
+    (edge, e) => Math.max(edge, toMs(e.endedAt ?? e.startedAt) ?? edge),
+    Number.NEGATIVE_INFINITY,
+  );
+  const at = Math.min(now, Math.max(atWall, lastEdge));
+  const status = intervalState(plan, log, now).status;
+  let next: IntervalLogEntry[];
+  if (action === 'start') {
+    if (log.length > 0) return null;
+    next = startIntervals(plan, at);
+  } else if (action === 'pause') {
+    if (status !== 'running') return null;
+    next = pauseIntervals(plan, log, at);
+  } else {
+    if (status !== 'paused') return null;
+    next = resumeIntervals(plan, log, at);
+  }
+  return normalizeIntervalLog(plan, next, now);
+}

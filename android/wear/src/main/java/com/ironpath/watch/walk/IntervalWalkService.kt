@@ -54,6 +54,8 @@ class IntervalWalkService : Service(), HeartRateMonitor.Listener {
             ACTION_PAUSE -> WalkStore.update(this) { it.pause(SystemClock.elapsedRealtime()) }?.also { monitor?.pause() }
             ACTION_RESUME -> WalkStore.update(this) { it.resume(SystemClock.elapsedRealtime()) }?.also { monitor?.resume() }
             ACTION_FINISH -> { finishWalk(); return START_NOT_STICKY }
+            // The phone completed the walk: its log is the record, so end here without logging.
+            ACTION_STOP -> { WalkStore.clear(this); stopWalk(); return START_NOT_STICKY }
         }
         val walk = WalkStore.load(this)
         if (walk == null || walk.ended) { stopWalk(); return START_NOT_STICKY }
@@ -206,6 +208,7 @@ class IntervalWalkService : Service(), HeartRateMonitor.Listener {
         const val ACTION_PAUSE = "com.ironpath.app.WALK_PAUSE"
         const val ACTION_RESUME = "com.ironpath.app.WALK_RESUME"
         const val ACTION_FINISH = "com.ironpath.app.WALK_FINISH"
+        const val ACTION_STOP = "com.ironpath.app.WALK_STOP"
         private const val TAG = "IronpathWalk"
         private const val STREAM_MS = 5_000L
         private const val SAVE_MS = 5_000L

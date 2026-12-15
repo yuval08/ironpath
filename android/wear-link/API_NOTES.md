@@ -227,3 +227,39 @@ Additive on top of v2: same envelope (`version: 2`) and paths. Old peers keep wo
   as `inspect().heartRate = {sample, receivedAtWall, peer}`. JS reads it with
   `watchHeartRate(sessionId?, setId?)` in `src/watch/transport.ts`. The walk's final avg/max travel in
   the completing mutation (`avgHeartRate`/`maxHeartRate`).
+
+## Protocol 4 (shared walk clock, watch 0.7.1 / phone 1.2.1)
+
+The interval walk runs on one clock, the phone's `intervalLog`. A start, pause or resume on either device
+moves both.
+
+```mermaid
+graph LR
+  W[Watch tap] -->|mutation op 'walk'| P[Phone decideMutation]
+  T[Phone tap] --> L[intervalLog]
+  P -->|applyIntervalTap| L
+  L -->|snapshot intervals.clock| S[WalkSync.reconcile on the watch]
+```
+
+- **Negotiation.** `hello.protocols` is `[1,2,3,4]`. `WorkStore.walkHello(hello)` = a shared hello that
+  lists 4. `WorkStore.publish` removes `intervals.clock` (`stripWalkClock`) for a watch that lists 3 but
+  not 4.
+- **Snapshot.** `intervals.clock = {activeMs, runningSinceWall|null} | null`:
+  - `activeMs` is the active time of the closed spans.
+  - `runningSinceWall` is the start of the open span.
+  - The value is null before the walk starts.
+- **Walk op.** A mutation with `op: 'walk'` and `walk: {action: start|pause|resume, atWall}`.
+  - `expected` and `changes` are empty, and `undoOf`, `resolves` and `keep` are null.
+  - The watch sends it with `WorkStore.logWalk(setId, action, atWall)`. If the phone doesn't list 4, nothing
+    is sent and the return value is null.
+  - The phone applies it with `applyIntervalTap`, which never creates a review:
+    - a start when the walk is already started does nothing (the phone's clock wins);
+    - a pause or resume that doesn't fit the current state does nothing;
+    - the time is clamped between the log's last edge and now.
+- **Watch follows.** `WalkSync.reconcile` runs on every `WORK_CHANGED` broadcast and on every poll. It
+  skips the clock while `WorkStore.walkSync(setId)` reports a pending walk op. It also skips a snapshot
+  whose revision is older than the last committed walk op's revision. Otherwise it does the following:
+  - Starts, pauses or resumes the local walk to match.
+  - Re-anchors it with `WalkSession.alignTo` when the two clocks differ by more than 1.5 s.
+  - Stops it, without logging, when the phone has completed the set.
+  - If the phone's clock is absent, it never stops a watch walk.

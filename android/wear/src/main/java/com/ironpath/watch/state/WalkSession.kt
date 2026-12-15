@@ -45,6 +45,20 @@ data class WalkSession(
     fun end(nowElapsed: Long, nowWall: Long, nowBoot: Int): WalkSession =
         if (ended) this else copy(endedActiveMs = minOf(activeMs(nowElapsed, nowWall, nowBoot), plan.totalSeconds * 1000L))
 
+    /**
+     * Lines this walk up with the phone's [clock]: same active time and same running/paused state. Unchanged (the
+     * same object) while both agree within [DRIFT_MS], so small clock skew never makes the countdown jump. Heart
+     * rate and the announced piece are kept.
+     */
+    fun alignTo(clock: WalkClock, nowElapsed: Long, nowWall: Long, nowBoot: Int): WalkSession {
+        if (ended) return this
+        val target = clock.activeAt(nowWall, plan.totalSeconds * 1000L)
+        val local = activeMs(nowElapsed, nowWall, nowBoot)
+        if (clock.running == !paused && kotlin.math.abs(target - local) <= DRIFT_MS) return this
+        return copy(startedElapsed = nowElapsed - target, startedWall = nowWall - target, boot = nowBoot, pausedMs = 0,
+            pausedAtElapsed = if (clock.running) null else nowElapsed)
+    }
+
     /** The completing mutation's changes: duration actually walked plus the watch heart rate, when measured. */
     fun changes(): JSONObject = JSONObject()
         .put("durationSeconds", ((endedActiveMs ?: 0L) / 1000.0).let { Math.round(it).toDouble() })
@@ -61,6 +75,9 @@ data class WalkSession(
         .put("sensor", sensor).put("endedActiveMs", endedActiveMs ?: JSONObject.NULL).put("announcedPiece", announcedPiece)
 
     companion object {
+        /** As RestCoordinator.REANCHOR_DRIFT_MS. */
+        const val DRIFT_MS = 1500L
+
         private fun segment(s: IntervalPlan.Segment) =
             JSONObject().put("seconds", s.seconds).put("label", s.label).put("rpeLow", s.rpeLow).put("rpeHigh", s.rpeHigh)
 

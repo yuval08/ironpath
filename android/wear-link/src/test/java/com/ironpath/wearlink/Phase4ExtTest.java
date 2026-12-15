@@ -84,7 +84,7 @@ public class Phase4ExtTest {
 
     @Test public void helloListsProtocolThreeAndKeepsTheFeatureSet() throws Exception {
         JSONObject body = watch.hello(true, "0.7.0", 8, false).body;
-        assertEquals("[1,2,3]", body.getJSONArray("protocols").toString());
+        assertEquals("[1,2,3,4]", body.getJSONArray("protocols").toString());
         assertEquals("[\"mutations2\",\"rest2\",\"diag1\",\"resolve1\"]", body.getJSONArray("features").toString());
         assertTrue(WorkStore.extHello(hello("phone", true).body));
         assertFalse(WorkStore.extHello(hello("phone", false).body));

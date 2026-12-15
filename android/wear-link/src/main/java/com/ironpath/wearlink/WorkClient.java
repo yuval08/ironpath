@@ -330,7 +330,7 @@ public final class WorkClient {
         else if (WorkStore.sharedHello(hello)) reason = "ok";
         else if (hello != null) reason = "watchUpdateRequired";
         else reason = v2Nodes.contains(id) ? "helloPending" : "watchUpdateRequired";
-        return new JSONObject().put("phoneProtocols", new JSONArray().put(1).put(2).put(WorkStore.PROTOCOL_EXT))
+        return new JSONObject().put("phoneProtocols", new JSONArray().put(1).put(2).put(WorkStore.PROTOCOL_EXT).put(WorkStore.PROTOCOL_WALK))
             .put("peer", peer == null ? JSONObject.NULL : peer).put("sharedMode", reason.equals("ok")).put("reason", reason);
     }
     private static java.util.Set<Node> reachable(Context context, String capability) throws Exception {

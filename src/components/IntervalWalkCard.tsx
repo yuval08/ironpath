@@ -15,6 +15,7 @@ import {
 } from '@/utils/restNotifications';
 import {
   formatClock,
+  intervalClock,
   intervalState,
   normalizeIntervalLog,
   pauseIntervals,
@@ -80,6 +81,18 @@ function useWatchHeartRate(active: boolean, setId: string | undefined): WatchHea
     };
   }, [active, setId]);
   return sample;
+}
+
+/**
+ * Identifies the clock's run state. While running, runningSince − activeMs stays the same across
+ * segment splits, so it changes only on a start, pause or resume (here or on the watch).
+ */
+function clockKeyOf(log: Parameters<typeof intervalClock>[0]): string {
+  const clock = intervalClock(log);
+  if (!clock) return 'idle';
+  return clock.runningSinceWall != null
+    ? `run:${clock.runningSinceWall - clock.activeMs}`
+    : `stop:${clock.activeMs}`;
 }
 
 /** True when the prescription is an interval session this card can run. */
@@ -156,13 +169,23 @@ function IntervalWalkTimer({
     void scheduleIntervalAlerts(alerts, window.location.href);
   };
 
-  // A reload mid-walk: put the native alarms back (fixed ids, so this replaces them).
+  // A reload mid-walk, or a start/pause/resume tapped on the watch: put the native alarms in
+  // step with the clock (fixed ids, so scheduling again replaces them).
+  const clockKey = clockKeyOf(log);
+  const armedKey = useRef<string | null>(null);
+  /** The clock key this card's own tap produced; that tap arms or cancels the alarms itself. */
+  const localTap = useRef<string | null>(null);
   useEffect(() => {
+    const first = armedKey.current == null;
+    armedKey.current = clockKey;
+    const own = localTap.current === clockKey;
+    localTap.current = null;
+    if (own) return;
     const { plan: p, log: l } = latest.current;
     if (intervalState(p, l, Date.now()).status === 'running') schedule(l);
-    // Mount only.
+    else if (!first) void cancelIntervalAlerts();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [clockKey]);
 
   // Segment changes: buzz/beep in the page, persist the split log, open the log form at the end.
   const stepKey = `${state.status}:${state.currentIndex}`;
@@ -202,6 +225,7 @@ function IntervalWalkTimer({
     const at = Date.now();
     const nextLog =
       state.status === 'paused' ? resumeIntervals(plan, log, at) : startIntervals(plan, at);
+    localTap.current = clockKeyOf(nextLog);
     writeSet({ intervalLog: nextLog });
     lastKey.current = `running:${intervalState(plan, nextLog, at).currentIndex}`;
     // Asked only from this tap, never by a timer.
@@ -212,6 +236,7 @@ function IntervalWalkTimer({
 
   const pause = () => {
     const nextLog = pauseIntervals(plan, log, Date.now());
+    localTap.current = clockKeyOf(nextLog);
     writeSet({ intervalLog: nextLog });
     void cancelIntervalAlerts();
   };

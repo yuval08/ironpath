@@ -17,6 +17,7 @@ import com.ironpath.watch.state.WalkSession
 import com.ironpath.watch.walk.HeartRatePermission
 import com.ironpath.watch.walk.IntervalWalkService
 import com.ironpath.watch.walk.WalkStore
+import com.ironpath.watch.walk.WalkSync
 import com.ironpath.wearlink.Clock
 import com.ironpath.wearlink.Diagnostics
 import com.ironpath.wearlink.LinkClient
@@ -84,7 +85,11 @@ class WatchViewModel(app: Application) : AndroidViewModel(app) {
                     RestRuntime.read(context, recover = first)
                 }
                 if (!_state.value.busy && before == generation) applySnapshot(snapshot)
-                val walk = withContext(Dispatchers.IO) { WalkStore.load(context) }
+                val walk = withContext(Dispatchers.IO) {
+                    // Normally done by WorkChangedReceiver; here too so an open screen never waits on a broadcast.
+                    if (demo == null) runCatching { WalkSync.reconcile(context, snapshot) }
+                    WalkStore.load(context)
+                }
                 _state.update { it.copy(walk = walk) }
                 _state.update { it.copy(notificationsOn = NotificationManagerCompat.from(context).areNotificationsEnabled(),
                     preciseOn = RestRuntime.precise(context)) }
@@ -220,18 +225,35 @@ class WatchViewModel(app: Application) : AndroidViewModel(app) {
             val walk = withContext(Dispatchers.IO) {
                 val clock = Clock.now(context)
                 WalkSession(workout.sessionId, step.setId, step.name, plan, clock.elapsed, clock.wall, clock.boot,
-                    sensor = if (HeartRatePermission.granted(context)) "ok" else "denied").also {
+                    sensor = if (HeartRatePermission.granted(context)) "ok" else "denied")
+                    // Already running on the phone: join its clock rather than starting a second one.
+                    .let { fresh -> step.walkClock?.let { fresh.alignTo(it, clock.elapsed, clock.wall, clock.boot) } ?: fresh }
+                    .also {
                     WalkStore.save(context, it)
                     IntervalWalkService.start(context)
+                    sendWalkTap(step.setId, "start", clock.wall)
                 }
             }
             _state.update { it.copy(walk = walk) }
             _events.tryEmit(UiEvent.Confirm)
         }
     }
-    fun pauseWalk() = walkAction(IntervalWalkService.ACTION_PAUSE) { it.pause(SystemClock.elapsedRealtime()) }
-    fun resumeWalk() = walkAction(IntervalWalkService.ACTION_RESUME) { it.resume(SystemClock.elapsedRealtime()) }
-    fun finishWalk() = walkAction(IntervalWalkService.ACTION_FINISH) { it }
+    fun pauseWalk() = walkAction(IntervalWalkService.ACTION_PAUSE, "pause") { it.pause(SystemClock.elapsedRealtime()) }
+    fun resumeWalk() = walkAction(IntervalWalkService.ACTION_RESUME, "resume") { it.resume(SystemClock.elapsedRealtime()) }
+    fun finishWalk() = walkAction(IntervalWalkService.ACTION_FINISH, null) { it }
+
+    /**
+     * Protocol 4: tells the phone about a walk tap so both run one clock. Best effort: the local walk already
+     * changed, and an older phone (or a refused op) leaves the watch on its own timer as before.
+     */
+    private fun sendWalkTap(setId: String, action: String, atWall: Long) {
+        try {
+            WorkStore(context).use { it.logWalk(setId, action, atWall) } ?: return
+            flushQuietly()
+        } catch (error: Exception) {
+            android.util.Log.i("IronpathWatch", "Walk $action not sent to the phone", error)
+        }
+    }
 
     /** Retries logging a walk that ended while the store refused it (e.g. the phone was finishing). */
     fun saveWalk() {
@@ -251,11 +273,15 @@ class WatchViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun walkAction(action: String, local: (WalkSession) -> WalkSession) {
+    private fun walkAction(action: String, tap: String?, local: (WalkSession) -> WalkSession) {
         if (demo != null) { _events.tryEmit(UiEvent.Confirm); return }
         viewModelScope.launch {
             val walk = withContext(Dispatchers.IO) {
-                WalkStore.update(context, local).also { IntervalWalkService.start(context, action) }
+                val wall = System.currentTimeMillis()
+                WalkStore.update(context, local).also {
+                    IntervalWalkService.start(context, action)
+                    if (it != null && tap != null) sendWalkTap(it.setId, tap, wall)
+                }
             }
             _state.update { it.copy(walk = walk) }
             _events.tryEmit(UiEvent.Confirm)

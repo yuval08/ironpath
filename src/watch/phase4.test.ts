@@ -140,8 +140,8 @@ const liveSet = async (prescriptionId: string, setId: string) =>
     .sets.find((s) => s.id === setId)!;
 
 describe('protocol 3 negotiation', () => {
-  it('advertises protocol 3 next to 1 and 2', () => {
-    expect(WATCH_PROTOCOLS).toEqual([1, 2, 3]);
+  it('advertises protocols 3 and 4 next to 1 and 2', () => {
+    expect(WATCH_PROTOCOLS).toEqual([1, 2, 3, 4]);
   });
   it('validates live heart-rate samples', () => {
     const sample = {
@@ -446,5 +446,92 @@ describe('set field mapping', () => {
       dropReps: 1,
       dropCompleted: true,
     });
+  });
+});
+
+describe('protocol 4 shared walk clock', () => {
+  const walkSetId = () => result('p-walk').sets[0]!.id!;
+  const tap = (sequence: number, action: 'start' | 'pause' | 'resume', atWall: number) =>
+    mutation('p-walk', walkSetId(), sequence, {
+      op: 'walk',
+      expected: {},
+      changes: {},
+      walk: { action, atWall },
+    });
+  const walkStep = async () => {
+    const snapshot = await createWatchSnapshotV2(session.id, {
+      freeze: null,
+      phone: PHONE,
+      extended: true,
+    });
+    expect(watchSnapshotV2Schema.safeParse(snapshot).success).toBe(true);
+    return snapshot.steps.find((s) => s.prescriptionId === 'p-walk')!;
+  };
+
+  it('validates the walk op shape', () => {
+    expect(watchMutationV2Schema.safeParse(tap(1, 'start', 1)).success).toBe(true);
+    // A walk op carries no field changes, and only a walk op carries `walk`.
+    expect(
+      watchMutationV2Schema.safeParse({
+        ...tap(1, 'start', 1),
+        expected: { reps: null },
+        changes: { reps: 5 },
+      }).success,
+    ).toBe(false);
+    expect(watchMutationV2Schema.safeParse({ ...tap(1, 'start', 1), walk: null }).success).toBe(
+      false,
+    );
+    expect(
+      watchMutationV2Schema.safeParse(
+        mutation('p-walk', walkSetId(), 1, { walk: { action: 'start', atWall: 1 } }),
+      ).success,
+    ).toBe(false);
+  });
+
+  it('starts the phone clock at the watch tap time and publishes it', async () => {
+    expect((await walkStep()).intervals!.clock).toBeNull();
+    const at = Date.now() - 60_000;
+    const done = await apply(tap(1, 'start', at));
+    expect(done).toMatchObject({ state: 'committed', code: 'ok', review: false });
+    const set = await liveSet('p-walk', walkSetId());
+    expect(Date.parse(set.intervalLog![0]!.startedAt)).toBe(at);
+    expect(set.completed).toBe(false);
+    const clock = (await walkStep()).intervals!.clock!;
+    expect(clock.activeMs).toBe(0);
+    expect(clock.runningSinceWall).toBe(at);
+  });
+
+  it('keeps the clock already running when the watch also taps Start', async () => {
+    const t0 = Date.now() - 30_000;
+    await apply(tap(1, 'start', t0));
+    const second = await apply(tap(2, 'start', t0 + 10_000));
+    expect(second).toMatchObject({ state: 'committed', code: 'noop', review: false });
+    const set = await liveSet('p-walk', walkSetId());
+    expect(Date.parse(set.intervalLog![0]!.startedAt)).toBe(t0);
+  });
+
+  it('pauses and resumes, ignoring taps that do not fit the state', async () => {
+    const t0 = Date.now() - 100_000;
+    await apply(tap(1, 'start', t0));
+    expect((await apply(tap(2, 'resume', t0 + 1000))).code).toBe('noop');
+    expect((await apply(tap(3, 'pause', t0 + 40_000))).code).toBe('ok');
+    expect((await apply(tap(4, 'pause', t0 + 50_000))).code).toBe('noop');
+    let clock = (await walkStep()).intervals!.clock!;
+    expect(clock).toEqual({ activeMs: 40_000, runningSinceWall: null });
+    expect((await apply(tap(5, 'resume', t0 + 70_000))).code).toBe('ok');
+    clock = (await walkStep()).intervals!.clock!;
+    expect(clock).toEqual({ activeMs: 40_000, runningSinceWall: t0 + 70_000 });
+  });
+
+  it('never moves a completed walk', async () => {
+    const setId = walkSetId();
+    await apply(
+      mutation('p-walk', setId, 1, {
+        expected: { completed: false, durationSeconds: null },
+        changes: { completed: true, durationSeconds: 1800 },
+      }),
+    );
+    expect((await apply(tap(2, 'start', Date.now()))).code).toBe('noop');
+    expect((await liveSet('p-walk', setId)).intervalLog ?? []).toEqual([]);
   });
 });

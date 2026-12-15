@@ -47,6 +47,17 @@ data class IntervalPlan(
     }
 }
 
+/**
+ * The phone's walk clock (protocol 4 `intervals.clock`): [activeMs] of closed spans plus, while it runs, the time
+ * since [runningSinceWall]. The phone's `intervalLog` is the one clock; the watch lines its walk up with this.
+ */
+data class WalkClock(val activeMs: Long, val runningSinceWall: Long?) {
+    val running get() = runningSinceWall != null
+    /** Active ms at wall time [nowWall], capped at [totalMs]. */
+    fun activeAt(nowWall: Long, totalMs: Long): Long =
+        (activeMs + (runningSinceWall?.let { (nowWall - it).coerceAtLeast(0) } ?: 0)).coerceIn(0, totalMs)
+}
+
 /** Where the walk is after [activeMs] of running (not paused) time. Pure, so the service and screen agree. */
 data class IntervalPosition(
     val pieceIndex: Int,

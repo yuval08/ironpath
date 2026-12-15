@@ -90,6 +90,8 @@ data class Step(
     val drop: DropPlan? = null,
     val timed: TimedPlan? = null,
     val intervals: IntervalPlan? = null,
+    /** Protocol 4: the phone's walk clock; null before the walk starts or from an older phone. */
+    val walkClock: WalkClock? = null,
 ) {
     val perSide get() = entryStyle == "repsPerSide"
     val timedSides get() = entryStyle == "timePerSide"

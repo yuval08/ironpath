@@ -46,6 +46,8 @@ public final class WatchProjection {
         JSONObject target = mutation.getJSONObject("target"), step = stepOrNull(snapshot, target.getString("setId"));
         if (step == null || !step.getString("exerciseId").equals(target.getString("exerciseId"))) return false;
         if (mutation.getString("op").equals("resolve") && "phone".equals(mutation.optString("keep"))) return true;
+        // A walk tap moves the shared clock (applied by the walk screen), never the step's fields.
+        if (mutation.getString("op").equals("walk")) return true;
         JSONObject merged = MutationRules.merge(step.getJSONObject("actual"), mutation.getJSONObject("expected"), mutation.getJSONObject("changes"));
         if (merged.getString("outcome").equals("conflict")) return false;
         step.put("actual", merged.getJSONObject("result"));

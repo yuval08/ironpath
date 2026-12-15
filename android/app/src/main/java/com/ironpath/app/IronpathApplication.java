@@ -25,7 +25,7 @@ public final class IronpathApplication extends Application implements RestEffect
                 Diagnostics.record(this, "app.start", new JSONObject().put("data", new JSONObject()
                     .put("versionName", getPackageManager().getPackageInfo(getPackageName(), 0).versionName)
                     .put("versionCode", Build.VERSION.SDK_INT >= 28 ? getPackageManager().getPackageInfo(getPackageName(), 0).getLongVersionCode() : 0)
-                    .put("protocols", new JSONArray().put(1).put(2).put(3))));
+                    .put("protocols", new JSONArray().put(1).put(2).put(3).put(4))));
                 recordPermissions(this);
                 // Repairs effects lost to process death between a commit and its apply().
                 RestCoordinator.recover(this);

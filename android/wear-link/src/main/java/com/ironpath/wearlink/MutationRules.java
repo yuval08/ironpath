@@ -28,7 +28,9 @@ public final class MutationRules {
         java.util.ArrayList<String> all = new java.util.ArrayList<>(WATCH_SET_FIELDS); all.addAll(EXT_FIELDS);
         ALL_FIELDS = Collections.unmodifiableList(all);
     }
-    public static final List<String> OPS = Collections.unmodifiableList(Arrays.asList("complete", "edit", "undo", "resolve"));
+    public static final List<String> OPS = Collections.unmodifiableList(Arrays.asList("complete", "edit", "undo", "resolve", "walk"));
+    /** Protocol 4 walk tap actions (src/watch/protocol.ts WALK_ACTIONS). */
+    public static final List<String> WALK_ACTIONS = Collections.unmodifiableList(Arrays.asList("start", "pause", "resume"));
 
     private MutationRules() { }
 
@@ -82,7 +84,13 @@ public final class MutationRules {
         if (!keys(changes).equals(keys(expected))) throw new IllegalArgumentException("Expected keys must match changes");
         Object undoOf = body.get("undoOf"), resolves = body.get("resolves"), keep = body.get("keep");
         boolean empty = changes.length() == 0;
+        Object walk = body.has("walk") ? body.get("walk") : JSONObject.NULL;
+        if (op.equals("walk") == (walk == JSONObject.NULL)) throw new IllegalArgumentException("walk is only for walk");
         switch (op) {
+            case "walk":
+                if (!empty) throw new IllegalArgumentException("Walk carries no changes");
+                nulls(undoOf, resolves, keep);
+                break;
             case "complete":
                 if (empty || !Boolean.TRUE.equals(changes.opt("completed")) || !Boolean.FALSE.equals(expected.opt("completed")))
                     throw new IllegalArgumentException("Complete must set completed");

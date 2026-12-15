@@ -127,6 +127,9 @@ object SnapshotParser {
             },
             timed = json.obj("timed")?.let { TimedPlan(it.numberOrNull("low")?.toInt(), it.numberOrNull("high")?.toInt()) },
             intervals = json.obj("intervals")?.let(::intervalPlan),
+            walkClock = json.obj("intervals")?.obj("clock")?.let {
+                WalkClock(it.optLong("activeMs").coerceAtLeast(0), if (it.isNull("runningSinceWall")) null else it.optLong("runningSinceWall"))
+            },
         )
     }
 
