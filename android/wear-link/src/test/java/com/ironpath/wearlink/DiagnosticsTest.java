@@ -94,7 +94,7 @@ public class DiagnosticsTest {
         assertEquals("debug.packet", latest.getString("type"));
         assertEquals("ack", latest.getJSONObject("data").getString("type"));
         assertEquals(3, Diagnostics.recent(context, "watch", 10).length());
-        for (String type : new String[]{"diag.config", "debug.packet", "debug.flush", "debug.alarm", "debug.service", "debug.ambient", "debug.app"})
+        for (String type : new String[]{"diag.config", "debug.packet", "debug.flush", "debug.alarm", "debug.service", "debug.ambient", "debug.app", "debug.walk"})
             assertTrue(type, Diagnostics.known(type));
     }
     @Test public void debugLoggingKeeps5000EventsFor30Days() throws Exception {

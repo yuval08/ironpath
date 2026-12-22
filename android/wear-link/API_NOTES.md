@@ -179,7 +179,8 @@ Every signature in the design is kept exactly. This file lists only what the des
   `debug.packet` (every packet sent with `WorkClient.send` or received, except diagRequest/diagChunk:
   `{dir, type, v, id, bytes, peer}` with 8-character ids, `of`/`state` for ACKs), `debug.flush`
   (outbox rows sent), `debug.alarm` (set / cancel / fire), `debug.service` (listener and rest service
-  create / destroy), `debug.ambient`, `debug.app` (resume / pause / process start / Ongoing changes).
+  create / destroy), `debug.ambient`, `debug.app` (resume / pause / process start / Ongoing changes),
+  `debug.walk` (follow / stop / serviceRefused).
 - **`diagConfig {debug: boolean}`** (v2, work path). Phone → watch only, sent with `WorkClient.send`
   (never stored, never acknowledged) by the plugin's `setDebugLogging({enabled})` and on every watch
   hello. The watch applies it with source `phone`. Watch 0.5.x rejects it as an unknown type in
@@ -257,9 +258,17 @@ graph LR
     - a pause or resume that doesn't fit the current state does nothing;
     - the time is clamped between the log's last edge and now.
 - **Watch follows.** `WalkSync.reconcile` runs on every `WORK_CHANGED` broadcast and on every poll. It
-  skips the clock while `WorkStore.walkSync(setId)` reports a pending walk op. It also skips a snapshot
-  whose revision is older than the last committed walk op's revision. Otherwise it does the following:
+  skips the clock while the step is marked `walkPending`: `WatchProjection` sets that from the moment a walk
+  op is queued until a base snapshot covers its sequence (an answered op alone is not enough, because the
+  stored clock still predates it). Taps go through `WalkSync.tap`, which queues the op before it changes the
+  local walk, under the same lock. Otherwise reconcile does the following:
   - Starts, pauses or resumes the local walk to match.
   - Re-anchors it with `WalkSession.alignTo` when the two clocks differ by more than 1.5 s.
   - Stops it, without logging, when the phone has completed the set.
   - If the phone's clock is absent, it never stops a watch walk.
+  - Stops it, without logging, when the phone has closed the workout.
+  - Starts `IntervalWalkService` again when the walk is in step but the service is not running.
+- **Starting with the app closed.** Android refuses a foreground service started from the background. The
+  service is then started by an exact alarm, which is exempt. Without the exact-alarm permission the watch
+  posts a notification, and opening the app starts the service. The health type may be refused in the
+  background; the service runs as special use and regains heart rate when the app is opened.

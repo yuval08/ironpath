@@ -28,6 +28,13 @@ data class WalkSession(
     val paused get() = pausedAtElapsed != null && endedActiveMs == null
     val ended get() = endedActiveMs != null
 
+    /**
+     * Nothing can come of this walk any more: its workout is gone from the watch, or its step was completed some
+     * other way after it ended. Keeping it would block the next walk.
+     */
+    fun obsolete(workout: Workout?): Boolean = workout?.sessionId != sessionId ||
+        (ended && workout.steps.any { it.setId == setId && it.completed })
+
     fun activeMs(nowElapsed: Long, nowWall: Long, nowBoot: Int): Long {
         endedActiveMs?.let { return it }
         val raw = if (nowBoot == boot) (pausedAtElapsed ?: nowElapsed) - startedElapsed else nowWall - startedWall

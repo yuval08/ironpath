@@ -39,7 +39,8 @@ public final class Diagnostics extends SQLiteOpenHelper {
         // Link health (bug scan 2026-11-01): resend throttling, ignored re-deliveries, stale peers, rest watermark resets.
         "sync.outbox", "sync.duplicate", "sync.stalePeer", "rest.watermark",
         // Debug logging switch, and the verbose events it enables (recorded only through debug()).
-        "diag.config", "debug.packet", "debug.flush", "debug.alarm", "debug.service", "debug.ambient", "debug.app"));
+        "diag.config", "debug.packet", "debug.flush", "debug.alarm", "debug.service", "debug.ambient", "debug.app",
+        "debug.walk"));
     private static Diagnostics instance;
     /** Cached meta "debug" flag; null until read. Reset with the store instance. */
     private static volatile Boolean debugFlag;

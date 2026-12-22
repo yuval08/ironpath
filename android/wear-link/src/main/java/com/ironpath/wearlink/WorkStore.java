@@ -461,7 +461,7 @@ public final class WorkStore implements AutoCloseable {
             if (!step.has("intervals")) throw new SyncError("invalid", "This step is not an interval walk.");
             WorkProtocol packet = enqueueMutation(db, snapshot, step, "walk", new JSONObject(), new JSONObject(), null, null, null,
                 new JSONObject().put("action", action).put("atWall", Math.max(0, atWall)));
-            queueStatus(db);
+            project(db); queueStatus(db);
             return packet;
         });
     }
@@ -469,21 +469,6 @@ public final class WorkStore implements AutoCloseable {
     public boolean phoneSharesWalk() throws Exception {
         JSONObject row = peerHello(value(getReadableDatabase(), "watchPeer"));
         return row != null && walkHello(row.optJSONObject("hello"));
-    }
-    /**
-     * Walk-clock sync state for {@code setId}: {pending: an unanswered walk tap is queued, revision: the session
-     * revision the last committed walk tap produced}. A snapshot older than that revision predates the tap.
-     */
-    public JSONObject walkSync(String setId) throws Exception {
-        SQLiteDatabase db = getReadableDatabase();
-        boolean pending = false;
-        JSONArray rows = packets("out", "mutation");
-        for (int i = 0; i < rows.length() && !pending; i++) {
-            JSONObject body = rows.getJSONObject(i).getJSONObject("packet").optJSONObject("body");
-            pending = body != null && "walk".equals(body.optString("op"))
-                && setId.equals(body.getJSONObject("target").optString("setId"));
-        }
-        return new JSONObject().put("pending", pending).put("revision", Long.parseLong(valueOr(db, "walkRevision:" + setId, "0")));
     }
     public void acknowledgeUpdate(String pairKey) throws Exception {
         write(db -> { set(db, "updateAck", pairKey == null ? "" : pairKey); return null; });
@@ -1255,10 +1240,6 @@ public final class WorkStore implements AutoCloseable {
             boolean committed = packet.body.getString("state").equals("committed");
             if (committed && mutation.body.getString("op").equals("resolve")) {
                 mark(db, "in", "result", mutation.body.getString("resolves"), "reviewed");
-            }
-            if (committed && mutation.body.getString("op").equals("walk")) {
-                String key = "walkRevision:" + mutation.body.getJSONObject("target").getString("setId");
-                set(db, key, Long.toString(Math.max(Long.parseLong(valueOr(db, key, "0")), packet.body.getLong("revision"))));
             }
             compactResults(db);
             String state = packet.body.getString("state");

@@ -648,3 +648,52 @@ describe('rest closing reasons', () => {
     expect(rest.closeCoordinatedRest).toHaveBeenCalledWith(session.id, 'removed');
   });
 });
+
+describe('snapshots the watch refuses', () => {
+  const refuse = (code: string) => {
+    state.confirmation = {
+      id: published.at(-1)!.id,
+      body: { state: 'rejected', code, reason: '' },
+    };
+  };
+  const control = () => (published.at(-1)!.body as WatchSnapshotV2).controlRevision;
+
+  it('takes over with a higher control revision when the first handoff is stale', async () => {
+    const session = await startSession();
+    await sendWorkoutToWatch(session.id);
+    const before = control();
+    refuse('stale');
+    await reconcileWatchInbox();
+    expect(published).toHaveLength(2);
+    expect(control()).toBeGreaterThan(before);
+    state.confirmation = { id: published.at(-1)!.id, body: { state: 'received', reason: '' } };
+    await reconcileWatchInbox();
+    expect((await watchSelection())?.confirmed).toBe(true);
+  });
+
+  it('notices a refused refresh, and backs off while the watch keeps refusing', async () => {
+    const now = vi.spyOn(Date, 'now');
+    let clock = 1_800_000_000_000;
+    now.mockImplementation(() => clock);
+    const { session } = await sharedSession();
+    clock += 2000;
+    const live = (await getSession(session.id))!;
+    live.results[0]!.sets[0]!.reps = 5;
+    await saveSession(live);
+    await reconcileWatchInbox();
+    expect(published).toHaveLength(2);
+    expect((await watchSelection())?.snapshotId).toBe(published[1]!.id);
+    const before = control();
+    clock += 2000;
+    refuse('stale');
+    await reconcileWatchInbox();
+    expect(published).toHaveLength(3);
+    expect(control()).toBeGreaterThan(before);
+    for (let i = 0; i < 60; i += 1) {
+      refuse('stale');
+      clock += 1000;
+      await reconcileWatchInbox();
+    }
+    expect(published.length).toBeLessThan(10);
+  });
+});

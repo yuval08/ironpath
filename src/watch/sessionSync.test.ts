@@ -540,6 +540,20 @@ describe('sync v2 mutations (applyWatchMutation)', () => {
       }).success,
     ).toBe(true);
   });
+  it('does not let one unreadable mutation block the sets logged after it', async () => {
+    const unreadable = { ...mutation(1), op: 'fromTheFuture' };
+    const later = mutation(2);
+    expect((await apply(later)).state).toBe('deferred');
+    // Out of order: the unreadable one waits for its turn like any other.
+    const early = { ...mutation(3), op: 'fromTheFuture' };
+    expect((await applyWatchMutation(early.opId, early)).state).toBe('deferred');
+    const refused = await applyWatchMutation(unreadable.opId, unreadable);
+    expect(refused).toMatchObject({ state: 'rejected', code: 'invalid' });
+    expect(await applyWatchMutation(unreadable.opId, unreadable)).toEqual(refused);
+    expect((await db.meta.get(`watch:invalid:${unreadable.opId}`))?.value).toEqual(unreadable);
+    expect((await apply(later)).state).toBe('committed');
+    expect(await firstSet()).toMatchObject({ completed: true });
+  });
   it('rejects a mutation whose opId differs from the envelope id', async () => {
     expect(await applyWatchMutation(crypto.randomUUID(), mutation(1))).toMatchObject({
       state: 'rejected',

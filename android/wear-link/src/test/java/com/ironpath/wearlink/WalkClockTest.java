@@ -88,9 +88,11 @@ public class WalkClockTest {
         assertTrue(watch.phoneSharesWalk());
     }
 
-    @Test public void walkTapQueuesAWalkMutationAndTracksItsRevision() throws Exception {
+    private JSONObject shownWalk() throws Exception { return watch.inspect().getJSONObject("workout").getJSONArray("steps").getJSONObject(0); }
+
+    @Test public void walkTapHoldsThePhoneClockUntilASnapshotCoversIt() throws Exception {
         pair(3, 4);
-        assertFalse(watch.walkSync("walk-1").getBoolean("pending"));
+        assertFalse(shownWalk().optBoolean("walkPending"));
         WorkProtocol tap = watch.logWalk("walk-1", "pause", 999_500);
         assertNotNull(tap);
         assertEquals("walk", tap.body.getString("op"));
@@ -98,16 +100,27 @@ public class WalkClockTest {
         assertEquals(0, tap.body.getJSONObject("changes").length());
         // The phone's validation accepts it.
         assertNotNull(WorkProtocol.decode(tap.json()));
-        JSONObject sync = watch.walkSync("walk-1");
-        assertTrue(sync.getBoolean("pending"));
-        assertEquals(0, sync.getLong("revision"));
-        assertFalse(watch.walkSync("other").getBoolean("pending"));
+        assertTrue(shownWalk().getBoolean("walkPending"));
+        // Answered, but the stored snapshot still has the running clock: following it would undo the pause.
         watch.receive("phone", V2.result(tap, "committed", "ok", 2, false, null), true);
-        sync = watch.walkSync("walk-1");
-        assertFalse(sync.getBoolean("pending"));
-        assertEquals(2, sync.getLong("revision"));
+        assertEquals(2, watch.inspect().getJSONObject("workout").getLong("revision"));
+        assertTrue(shownWalk().getBoolean("walkPending"));
+        // The snapshot that contains the pause.
+        JSONObject paused = new JSONObject().put("activeMs", 60_500).put("runningSinceWall", JSONObject.NULL);
+        JSONObject body = V2.snapshotBody("session1", 2, 1, new JSONArray().put(clockedWalk("walk-1", paused)));
+        body.put("epoch", tap.body.getString("epoch")).put("sequences", new JSONObject().put(tap.body.getString("deviceId"), tap.body.getLong("sequence")));
+        assertEquals("received", watch.receive("phone", V2.snapshot(body), true).body.getString("state"));
+        assertFalse(shownWalk().optBoolean("walkPending"));
+        assertEquals(60_500, shownWalk().getJSONObject("intervals").getJSONObject("clock").getLong("activeMs"));
         try { watch.logWalk("walk-1", "stop", 1); fail("unknown action accepted"); }
         catch (SyncError expected) { assertEquals("invalid", expected.code); }
+    }
+
+    @Test public void aTapThePhoneIgnoredFollowsThePhoneAgain() throws Exception {
+        pair(3, 4);
+        WorkProtocol tap = watch.logWalk("walk-1", "start", 999_500);
+        watch.receive("phone", V2.result(tap, "committed", "noop", 1, false, null), true);
+        assertFalse(shownWalk().optBoolean("walkPending"));
     }
 
     @Test public void walkShapeRules() throws Exception {

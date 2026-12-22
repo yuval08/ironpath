@@ -514,6 +514,7 @@ export const DIAGNOSTIC_TYPES = [
   'debug.service',
   'debug.ambient',
   'debug.app',
+  'debug.walk',
 ] as const;
 
 export const diagnosticEventSchema = z

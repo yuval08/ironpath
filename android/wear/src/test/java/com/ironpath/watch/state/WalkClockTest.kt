@@ -59,6 +59,33 @@ class WalkClockTest {
         assertSame(ended, ended.alignTo(WalkClock(0, 1), nowElapsed, nowWall, 3))
     }
 
+    private fun workout(session: String, completed: Boolean = false) =
+        Workout("e", session, "T", 1, 0.0, false, 0, false, true, listOf(step("walk", completed = completed, style = "intervals")))
+
+    @Test fun aWalkFromAnotherWorkoutIsObsolete() {
+        val ended = walk.end(nowElapsed, nowWall, 3)
+        assertTrue(ended.obsolete(workout("later")))
+        assertTrue(ended.obsolete(null))
+        assertTrue(walk.obsolete(workout("later")))
+        // Still savable: keep it for the "Save walk" screen.
+        assertFalse(ended.obsolete(workout("s")))
+        assertFalse(walk.obsolete(workout("s")))
+        // Logged on the phone meanwhile: a running walk is stopped by the sync, an ended one is done with.
+        assertTrue(ended.obsolete(workout("s", completed = true)))
+        assertFalse(walk.obsolete(workout("s", completed = true)))
+    }
+
+    @Test fun anEndedWalkNeverHidesTheRestScreen() {
+        val resting = SnapshotParser.parse(JSONObject().put("phase", "resting").put("mode", "shared").put("syncState", "synced")
+            .put("workout", JSONObject.NULL).put("conflicts", JSONArray()).put("rest", JSONObject().put("timerId", "r").put("id", "r")
+                .put("localRev", 1).put("revision", 1).put("state", "running").put("active", true).put("endsElapsed", 90_000)
+                .put("remainingMs", 60_000).put("durationMs", 90_000).put("origin", "phone")))
+        val state = WatchUiState(snapshot = resting)
+        assertTrue(state.showRest)
+        assertTrue(state.copy(walk = walk.end(nowElapsed, nowWall, 3)).showRest)
+        assertFalse(state.copy(walk = walk).showRest)
+    }
+
     @Test fun parsesTheClock() {
         val segment = JSONObject().put("seconds", 180).put("label", "Fast").put("rpeLow", 7).put("rpeHigh", 8)
         fun step(clock: Any?) = JSONObject().put("setId", "walk").put("prescriptionId", "p").put("exerciseId", "e").put("name", "Walk")

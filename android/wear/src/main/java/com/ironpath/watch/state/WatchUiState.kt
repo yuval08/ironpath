@@ -92,6 +92,8 @@ data class Step(
     val intervals: IntervalPlan? = null,
     /** Protocol 4: the phone's walk clock; null before the walk starts or from an older phone. */
     val walkClock: WalkClock? = null,
+    /** [walkClock] predates a walk tap made on this watch: do not follow it yet. */
+    val walkPending: Boolean = false,
 ) {
     val perSide get() = entryStyle == "repsPerSide"
     val timedSides get() = entryStyle == "timePerSide"
@@ -287,5 +289,6 @@ data class WatchUiState(
     /** The set S2 shows: the explicit pick, else a pending drop, else the store's next step. */
     val currentStep: Step? get() = snapshot.step(selectedSetId) ?: snapshot.step(snapshot.pendingDrop)
         ?: snapshot.step(snapshot.next?.setId)
-    val showRest get() = snapshot.runningRest != null && !peekDuringRest
+    /** A walk in progress owns the first page; one that ended (saved or not) never hides a rest. */
+    val showRest get() = snapshot.runningRest != null && !peekDuringRest && walk?.ended != false
 }

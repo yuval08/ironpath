@@ -662,7 +662,8 @@ export async function applyWatchMutation(opId: string, input: unknown): Promise<
     ...extra,
   });
   const parsed = watchMutationV2Schema.safeParse(input);
-  if (!parsed.success || parsed.data.opId !== opId) return outcome('rejected', 'invalid');
+  if (!parsed.success) return consumeInvalid(opId, input, outcome('rejected', 'invalid'));
+  if (parsed.data.opId !== opId) return outcome('rejected', 'invalid');
   const mutation = parsed.data;
   return db.transaction('rw', db.sessions, db.plans, db.meta, async () => {
     if (mutation.epoch !== (await watchEpoch())) {
@@ -685,6 +686,38 @@ export async function applyWatchMutation(opId: string, input: unknown): Promise<
     // Terminal conflicts/rejections consume their sequence too (shared with v1).
     if (mutation.sequence === last + 1)
       await db.meta.put({ key: sequenceKey, value: mutation.sequence });
+    return result;
+  });
+}
+
+const invalidMutationIdentity = watchMutationV2Schema.innerType().pick({
+  epoch: true,
+  deviceId: true,
+  sequence: true,
+});
+
+/**
+ * The watch drops a rejected op, so a mutation this build cannot read must still use up its
+ * sequence: otherwise every later set from that watch waits behind the gap forever. The raw
+ * body stays stored as evidence.
+ */
+async function consumeInvalid(
+  opId: string,
+  input: unknown,
+  result: WatchResultV2,
+): Promise<MutationOutcome> {
+  const identity = invalidMutationIdentity.strip().safeParse(input);
+  if (!identity.success) return result;
+  const { epoch, deviceId, sequence } = identity.data;
+  return db.transaction('rw', db.meta, async () => {
+    if (epoch !== (await watchEpoch())) return result;
+    const key = `watch:sequence:${epoch}:${deviceId}`;
+    const last = Number((await db.meta.get(key))?.value ?? 0);
+    if (sequence > last + 1) return { state: 'deferred' as const, opId };
+    if (sequence === last + 1) {
+      await db.meta.put({ key: `watch:invalid:${opId}`, value: input });
+      await db.meta.put({ key, value: sequence });
+    }
     return result;
   });
 }

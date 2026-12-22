@@ -87,7 +87,12 @@ class WatchViewModel(app: Application) : AndroidViewModel(app) {
                 if (!_state.value.busy && before == generation) applySnapshot(snapshot)
                 val walk = withContext(Dispatchers.IO) {
                     // Normally done by WorkChangedReceiver; here too so an open screen never waits on a broadcast.
-                    if (demo == null) runCatching { WalkSync.reconcile(context, snapshot) }
+                    if (demo == null) {
+                        try { WalkSync.reconcile(context, snapshot) }
+                        catch (error: Exception) { android.util.Log.w("IronpathWatch", "Walk not synced", error) }
+                        // Opened during a walk: a service started from the background may lack the sensor.
+                        if (first) WalkSync.refreshService(context)
+                    }
                     WalkStore.load(context)
                 }
                 _state.update { it.copy(walk = walk) }
@@ -224,15 +229,14 @@ class WatchViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val walk = withContext(Dispatchers.IO) {
                 val clock = Clock.now(context)
-                WalkSession(workout.sessionId, step.setId, step.name, plan, clock.elapsed, clock.wall, clock.boot,
+                val fresh = WalkSession(workout.sessionId, step.setId, step.name, plan, clock.elapsed, clock.wall, clock.boot,
                     sensor = if (HeartRatePermission.granted(context)) "ok" else "denied")
-                    // Already running on the phone: join its clock rather than starting a second one.
-                    .let { fresh -> step.walkClock?.let { fresh.alignTo(it, clock.elapsed, clock.wall, clock.boot) } ?: fresh }
-                    .also {
-                    WalkStore.save(context, it)
-                    IntervalWalkService.start(context)
-                    sendWalkTap(step.setId, "start", clock.wall)
-                }
+                // Already running on the phone: join its clock rather than starting a second one.
+                val walk = step.walkClock?.let { fresh.alignTo(it, clock.elapsed, clock.wall, clock.boot) } ?: fresh
+                WalkSync.tap(context, step.setId, "start", clock.wall) { walk.also { WalkStore.save(context, it) } }
+                IntervalWalkService.start(context)
+                flushQuietly()
+                walk
             }
             _state.update { it.copy(walk = walk) }
             _events.tryEmit(UiEvent.Confirm)
@@ -241,19 +245,6 @@ class WatchViewModel(app: Application) : AndroidViewModel(app) {
     fun pauseWalk() = walkAction(IntervalWalkService.ACTION_PAUSE, "pause") { it.pause(SystemClock.elapsedRealtime()) }
     fun resumeWalk() = walkAction(IntervalWalkService.ACTION_RESUME, "resume") { it.resume(SystemClock.elapsedRealtime()) }
     fun finishWalk() = walkAction(IntervalWalkService.ACTION_FINISH, null) { it }
-
-    /**
-     * Protocol 4: tells the phone about a walk tap so both run one clock. Best effort: the local walk already
-     * changed, and an older phone (or a refused op) leaves the watch on its own timer as before.
-     */
-    private fun sendWalkTap(setId: String, action: String, atWall: Long) {
-        try {
-            WorkStore(context).use { it.logWalk(setId, action, atWall) } ?: return
-            flushQuietly()
-        } catch (error: Exception) {
-            android.util.Log.i("IronpathWatch", "Walk $action not sent to the phone", error)
-        }
-    }
 
     /** Retries logging a walk that ended while the store refused it (e.g. the phone was finishing). */
     fun saveWalk() {
@@ -277,11 +268,12 @@ class WatchViewModel(app: Application) : AndroidViewModel(app) {
         if (demo != null) { _events.tryEmit(UiEvent.Confirm); return }
         viewModelScope.launch {
             val walk = withContext(Dispatchers.IO) {
-                val wall = System.currentTimeMillis()
-                WalkStore.update(context, local).also {
-                    IntervalWalkService.start(context, action)
-                    if (it != null && tap != null) sendWalkTap(it.setId, tap, wall)
-                }
+                val setId = WalkStore.load(context)?.setId
+                val walk = if (setId == null || tap == null) WalkStore.update(context, local)
+                    else WalkSync.tap(context, setId, tap, System.currentTimeMillis()) { WalkStore.update(context, local) }
+                IntervalWalkService.start(context, action)
+                if (tap != null) flushQuietly()
+                walk
             }
             _state.update { it.copy(walk = walk) }
             _events.tryEmit(UiEvent.Confirm)

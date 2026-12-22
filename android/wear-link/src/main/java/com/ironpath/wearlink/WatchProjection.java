@@ -46,8 +46,9 @@ public final class WatchProjection {
         JSONObject target = mutation.getJSONObject("target"), step = stepOrNull(snapshot, target.getString("setId"));
         if (step == null || !step.getString("exerciseId").equals(target.getString("exerciseId"))) return false;
         if (mutation.getString("op").equals("resolve") && "phone".equals(mutation.optString("keep"))) return true;
-        // A walk tap moves the shared clock (applied by the walk screen), never the step's fields.
-        if (mutation.getString("op").equals("walk")) return true;
+        // A walk tap moves the shared clock, never the step's fields. This snapshot's clock predates the tap, so
+        // the walk must not follow it until a base snapshot covers the tap (WalkSync).
+        if (mutation.getString("op").equals("walk")) { step.put("walkPending", true); return true; }
         JSONObject merged = MutationRules.merge(step.getJSONObject("actual"), mutation.getJSONObject("expected"), mutation.getJSONObject("changes"));
         if (merged.getString("outcome").equals("conflict")) return false;
         step.put("actual", merged.getJSONObject("result"));
@@ -59,7 +60,8 @@ public final class WatchProjection {
     /**
      * Returns {snapshot, blocked, pendingSets}. Effects newer than the base and pending actions are
      * replayed in sequence order; actions already covered by the base's sequence watermark are skipped.
-     * Each step gains {@code pending:true} while an unconfirmed local action targets it.
+     * Each step gains {@code pending:true} while an unconfirmed local action targets it, and {@code walkPending:true}
+     * while the base's walk clock is older than a walk tap made here (unanswered, or answered but not yet in the base).
      */
     public static JSONObject project(JSONObject base, JSONArray effects, JSONArray pending) throws Exception {
         JSONObject snapshot = new JSONObject(base.toString());

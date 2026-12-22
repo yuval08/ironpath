@@ -97,6 +97,7 @@ it('lists every native event type', () => {
     'debug.service',
     'debug.ambient',
     'debug.app',
+    'debug.walk',
   ])
     expect(DIAGNOSTIC_TYPES).toContain(type);
 });

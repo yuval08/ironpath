@@ -191,7 +191,7 @@ private fun ActivePager(state: WatchUiState, vm: WatchViewModel, nav: NavHostCon
         HorizontalPager(state = pager) { page ->
             AnimatedPage(page, pager) {
                 when (page) {
-                    0 -> Crossfade(targetState = state.showRest && state.walk == null, animationSpec = spec, label = "now") { resting ->
+                    0 -> Crossfade(targetState = state.showRest, animationSpec = spec, label = "now") { resting ->
                         val rest = state.snapshot.runningRest
                         if (resting && rest != null) RestScreen(state, rest, vm.warnBeforeEnd,
                             RestActions(onAdjust = vm::adjustRest, onSkip = vm::skipRest, onPeek = vm::peekNext, onUndo = vm::undo))

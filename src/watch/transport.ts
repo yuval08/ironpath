@@ -200,6 +200,9 @@ function publishDue(sessionId: string): boolean {
   return !last || Date.now() - last.at >= publishWait(last.failures);
 }
 
+/** Retries of snapshots the watch refused as stale, per session; an accepted one resets them. */
+const staleRetries = new Map<string, { at: number; count: number }>();
+
 async function publishShared(
   sessionId: string,
   freeze: WatchSelection['freeze'],
@@ -529,9 +532,31 @@ async function refreshShared(selected: WatchSelection, report: WatchWorkReport):
   const confirmation = report.confirmation;
   let current = selected;
   if (confirmation?.id === current.snapshotId) {
-    if (confirmation.body.state === 'received' && !current.confirmed) {
-      current = { ...current, confirmed: true };
-      await patchSelection(current, { confirmed: true });
+    if (confirmation.body.state === 'received') {
+      staleRetries.delete(current.sessionId);
+      if (!current.confirmed) {
+        current = { ...current, confirmed: true };
+        await patchSelection(current, { confirmed: true });
+      }
+    } else if (confirmation.body.state === 'rejected' && confirmation.body.code === 'stale') {
+      // The watch holds a newer handoff than this phone remembers: take over with a higher
+      // control revision. Backed off, so a watch that keeps refusing is not flooded.
+      const retry = staleRetries.get(current.sessionId) ?? { at: 0, count: 0 };
+      if (barriers || Date.now() - retry.at < publishWait(retry.count)) return;
+      if ((await db.sessions.get(current.sessionId))?.status !== 'inProgress') return;
+      staleRetries.set(current.sessionId, { at: Date.now(), count: retry.count + 1 });
+      try {
+        await nextControlRevision();
+        const published = await publishShared(current.sessionId, current.freeze);
+        await patchSelection(current, {
+          snapshotId: published.id,
+          revision: published.snapshot.revision,
+          digest: published.digest,
+        });
+      } catch (error) {
+        console.warn('[watch] refused snapshot waits for reconnect', error);
+      }
+      return;
     } else if (confirmation.body.state === 'rejected' && confirmation.body.code === 'pending') {
       // The watch still holds unimported work from the previous session; retry.
       if (barriers || !publishDue(current.sessionId)) return;
@@ -553,7 +578,9 @@ async function refreshShared(selected: WatchSelection, report: WatchWorkReport):
   if (!publishDue(current.sessionId)) return;
   try {
     const published = await publishShared(current.sessionId, current.freeze);
+    // The id too, so a refusal of this refresh is recognised above.
     await patchSelection(current, {
+      snapshotId: published.id,
       revision: published.snapshot.revision,
       digest: published.digest,
     });

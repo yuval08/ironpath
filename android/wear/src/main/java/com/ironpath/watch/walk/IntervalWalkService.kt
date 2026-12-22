@@ -1,7 +1,9 @@
 package com.ironpath.watch.walk
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -41,6 +43,8 @@ class IntervalWalkService : Service(), HeartRateMonitor.Listener {
     private var monitor: HeartRateMonitor? = null
     private var lastStream = 0L
     private var lastSave = 0L
+    /** Running with the health type, so the heart-rate sensor works with the screen off. */
+    private var health = false
 
     override fun onCreate() {
         super.onCreate()
@@ -49,7 +53,10 @@ class IntervalWalkService : Service(), HeartRateMonitor.Listener {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startInForeground()
+        val hadHealth = health
+        if (!startInForeground()) { askToOpen(this); stopSelf(); return START_NOT_STICKY }
+        running = true
+        getSystemService(NotificationManager::class.java).cancel(ASK_OPEN)
         when (intent?.action) {
             ACTION_PAUSE -> WalkStore.update(this) { it.pause(SystemClock.elapsedRealtime()) }?.also { monitor?.pause() }
             ACTION_RESUME -> WalkStore.update(this) { it.resume(SystemClock.elapsedRealtime()) }?.also { monitor?.resume() }
@@ -57,28 +64,37 @@ class IntervalWalkService : Service(), HeartRateMonitor.Listener {
             // The phone completed the walk: its log is the record, so end here without logging.
             ACTION_STOP -> { WalkStore.clear(this); stopWalk(); return START_NOT_STICKY }
         }
-        val walk = WalkStore.load(this)
+        var walk = WalkStore.load(this)
         if (walk == null || walk.ended) { stopWalk(); return START_NOT_STICKY }
+        // The sensor was refused while this ran without the health type; try again now that it has it.
+        if (health && !hadHealth && walk.sensor != "ok") {
+            monitor?.stop(); monitor = null
+            walk = WalkStore.update(this) { it.copy(sensor = "ok") } ?: walk
+        }
         if (monitor == null && walk.sensor != "denied") monitor = HeartRateMonitor(this, this).also { it.start() }
         else if (walk.sensor == "denied" && !HeartRatePermission.granted(this)) onSensor("denied")
         tick()
         return START_STICKY
     }
 
-    /** Health FGS type when heart rate is allowed (required for the sensor with the screen off), else special use. */
-    private fun startInForeground() {
-        val type = when {
-            Build.VERSION.SDK_INT < 29 -> 0
-            Build.VERSION.SDK_INT >= 34 && HeartRatePermission.granted(this) -> ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH
-            Build.VERSION.SDK_INT >= 34 -> ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            else -> 0
+    /**
+     * Health FGS type when heart rate is allowed (required for the sensor with the screen off), else special use.
+     * Android refuses the health type from the background, so it falls back. False when every type is refused.
+     */
+    private fun startInForeground(): Boolean {
+        val types = when {
+            Build.VERSION.SDK_INT < 34 -> listOf(0)
+            HeartRatePermission.granted(this) -> listOf(ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            else -> listOf(ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         }
-        try { ServiceCompat.startForeground(this, NOTIFICATION, notification(WalkStore.load(this)), type) }
-        catch (error: Exception) {
-            android.util.Log.w(TAG, "Health foreground type refused; continuing as special use", error)
-            if (Build.VERSION.SDK_INT >= 34) ServiceCompat.startForeground(this, NOTIFICATION, notification(WalkStore.load(this)),
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        for (type in types) {
+            try {
+                ServiceCompat.startForeground(this, NOTIFICATION, notification(WalkStore.load(this)), type)
+                health = type == ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH
+                return true
+            } catch (error: Exception) { android.util.Log.w(TAG, "Foreground type $type refused", error) }
         }
+        return false
     }
 
     /** Announces the current segment once, refreshes the notification and sleeps until the next boundary. */
@@ -194,6 +210,7 @@ class IntervalWalkService : Service(), HeartRateMonitor.Listener {
     private fun releaseWake() { wakeLock?.let { if (it.isHeld) it.release() }; wakeLock = null }
 
     override fun onDestroy() {
+        running = false
         DebugTrace.record(this, "debug.service", "service" to "walk", "event" to "destroy")
         handler.removeCallbacksAndMessages(null)
         monitor?.stop()
@@ -205,6 +222,8 @@ class IntervalWalkService : Service(), HeartRateMonitor.Listener {
 
     companion object {
         const val NOTIFICATION = 203
+        private const val ASK_OPEN = 204
+        private const val RETRY_MS = 500L
         const val ACTION_PAUSE = "com.ironpath.app.WALK_PAUSE"
         const val ACTION_RESUME = "com.ironpath.app.WALK_RESUME"
         const val ACTION_FINISH = "com.ironpath.app.WALK_FINISH"
@@ -212,10 +231,51 @@ class IntervalWalkService : Service(), HeartRateMonitor.Listener {
         private const val TAG = "IronpathWalk"
         private const val STREAM_MS = 5_000L
         private const val SAVE_MS = 5_000L
+
+        /** The service is up in this process (a killed process resets it, like the service itself). */
+        @Volatile var running = false
+            private set
         private val io = Executors.newSingleThreadExecutor()
 
+        /**
+         * Starts the service (or sends it [action]) for the stored walk. Android refuses a foreground service started
+         * from the background, which is how a phone-started walk arrives with the watch app closed; an exact alarm is
+         * allowed to start one, so a refusal goes through an alarm. Without exact alarms it asks the user to open the
+         * app. The stored walk is already up to date, so the retry needs no action. Never throws.
+         */
         fun start(context: Context, action: String? = null) {
-            ContextCompat.startForegroundService(context, Intent(context, IntervalWalkService::class.java).setAction(action))
+            try {
+                ContextCompat.startForegroundService(context, Intent(context, IntervalWalkService::class.java).setAction(action))
+            } catch (error: IllegalStateException) {
+                val exact = RestRuntime.precise(context)
+                android.util.Log.i(TAG, "Walk service refused in the background; exact alarm: $exact")
+                DebugTrace.record(context, "debug.walk", "event" to "serviceRefused", "exact" to exact)
+                if (exact) context.getSystemService(AlarmManager::class.java).setExactAndAllowWhileIdle(
+                    AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + RETRY_MS, retry(context))
+                else askToOpen(context)
+            }
+        }
+
+        /** Drops the walk without logging it: the phone completed it or closed its workout. */
+        fun stop(context: Context) {
+            WalkStore.clear(context)
+            context.getSystemService(AlarmManager::class.java).cancel(retry(context))
+            context.getSystemService(NotificationManager::class.java).cancel(ASK_OPEN)
+            if (running) start(context, ACTION_STOP) else HeartRateMonitor.endOwnedExercise(context)
+        }
+
+        private fun retry(context: Context): PendingIntent = PendingIntent.getForegroundService(context, 0,
+            Intent(context, IntervalWalkService::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+
+        private fun askToOpen(context: Context) {
+            RestRuntime.channels(context)
+            try {
+                context.getSystemService(NotificationManager::class.java).notify(ASK_OPEN,
+                    NotificationCompat.Builder(context, RestRuntime.ALERT_CHANNEL).setSmallIcon(R.drawable.ic_timer)
+                        .setContentTitle("Interval walk running").setContentText("Open Ironpath to get the segment buzzes")
+                        .setCategory(NotificationCompat.CATEGORY_WORKOUT).setContentIntent(RestRuntime.open(context))
+                        .setAutoCancel(true).setLocalOnly(true).setOnlyAlertOnce(true).build())
+            } catch (error: SecurityException) { android.util.Log.w(TAG, "Walk notification not allowed", error) }
         }
 
         /**
