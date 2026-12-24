@@ -203,6 +203,9 @@ private fun ActivePager(state: WatchUiState, vm: WatchViewModel, nav: NavHostCon
                             onExercises = { scope.launch { pager.animateScrollToPage(1) } },
                             onUndo = vm::undo,
                             onDrop = vm::submitDrop,
+                            onStartHold = vm::startHold,
+                            onTapHold = vm::tapHold,
+                            onCancelHold = vm::cancelHold,
                             walk = WalkActions(
                                 onStart = { step ->
                                     // Ask once for the sensor; a refusal still starts the walk (no heart rate).

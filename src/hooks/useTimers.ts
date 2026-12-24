@@ -229,3 +229,18 @@ export function playTransitionAlert({
   }
   if (sound) playBeep();
 }
+
+/** Hold timer cues: one buzz to start, a light tick at the low target, a double buzz to stop. */
+export function playHoldCue(
+  cue: 'start' | 'low' | 'end',
+  options: { vibrate: boolean; sound: boolean },
+): void {
+  if (cue === 'end') {
+    playTransitionAlert(options);
+    return;
+  }
+  if (options.vibrate && typeof navigator !== 'undefined' && navigator.vibrate) {
+    navigator.vibrate(cue === 'start' ? 250 : 100);
+  }
+  if (options.sound) playBeep();
+}

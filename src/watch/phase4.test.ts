@@ -3,6 +3,7 @@ import { db } from '@/db/db';
 import { createSession, getSession, saveSession } from '@/db/repository';
 import { makePlan, makeSettings } from '@/test/factories';
 import type { WorkoutDay, WorkoutSession } from '@/types';
+import { effortFor } from '@/utils/gymExecution';
 import {
   applySetFields,
   applyWatchMutation,
@@ -140,8 +141,8 @@ const liveSet = async (prescriptionId: string, setId: string) =>
     .sets.find((s) => s.id === setId)!;
 
 describe('protocol 3 negotiation', () => {
-  it('advertises protocols 3 and 4 next to 1 and 2', () => {
-    expect(WATCH_PROTOCOLS).toEqual([1, 2, 3, 4]);
+  it('advertises protocols 3 to 5 next to 1 and 2', () => {
+    expect(WATCH_PROTOCOLS).toEqual([1, 2, 3, 4, 5]);
   });
   it('validates live heart-rate samples', () => {
     const sample = {
@@ -279,6 +280,46 @@ describe('protocol 3 step extensions', () => {
       maxHeartRate: null,
     });
   });
+  it('sends the phone hints of the SAME set, the effort scale and slow-first walks (protocol 5)', () => {
+    const press = session.results.find((r) => r.prescriptionId === 'p-press')!;
+    const previous = {
+      ...press,
+      sets: press.sets.map((s, i) => ({
+        ...s,
+        weight: 20 + i * 10,
+        reps: 12 - i,
+        completed: true,
+      })),
+    };
+    const steps = executionStepsV2(day, session, 'lb', undefined, new Set(), true, (id) =>
+      id === press.exerciseId ? previous : null,
+    );
+    const rows = steps.filter((s) => s.prescriptionId === 'p-press');
+    // Two ramp sets, then three working sets: each reads its own row of last time.
+    expect(rows.map((s) => [s.hint!.weight, s.hint!.reps])).toEqual([
+      [20, 12],
+      [30, 11],
+      [40, 10],
+      [50, 9],
+      [60, 8],
+    ]);
+    expect(rows[0]!.hint!.effort).toBe(effortFor(day.prescriptions[0]!));
+    expect(steps.find((s) => s.intervals)!.intervals!.slowFirst).toBe(true);
+    expect(stepsOf(false).some((s) => 'hint' in s)).toBe(false);
+  });
+  it('supports `time` holds with their target and stored seconds (protocol 5)', () => {
+    const held: WorkoutDay = {
+      ...day,
+      prescriptions: day.prescriptions.map((p) =>
+        p.id === 'p-plank' ? { ...p, entryStyle: 'time' } : p,
+      ),
+    };
+    const hold = executionStepsV2(held, session, 'lb', undefined, new Set(), true).find(
+      (s) => s.prescriptionId === 'p-plank',
+    )!;
+    expect(hold).toMatchObject({ supported: true, timed: { low: 30, high: 45 } });
+    expect(hold.actual).toMatchObject({ durationSeconds: null });
+  });
   it('builds a schema-valid extended snapshot', async () => {
     const snapshot = await createWatchSnapshotV2(session.id, { phone: PHONE, extended: true });
     expect(watchSnapshotV2Schema.safeParse(snapshot).success).toBe(true);
@@ -384,6 +425,8 @@ describe('protocol 3 mutations', () => {
       completed: true,
       durationLeft: 35,
       durationRight: 32,
+      // The shorter side, as when typed on the phone.
+      durationSeconds: 32,
     });
   });
   it('stores the walk duration and watch heart rate on the walk set', async () => {

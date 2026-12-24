@@ -7,6 +7,7 @@ import kotlin.math.roundToLong
 /** Rotary step table from UI spec §5.2, with off-grid preservation. */
 object LoadSteps {
     const val MAX_REPS = 100
+    const val MAX_RIR = 10
 
     fun weightStep(loadType: String, unit: String): Double {
         val lb = unit == "lb"
@@ -37,6 +38,7 @@ object LoadSteps {
     fun options(field: Field, step: Step, current: Double?): List<Double> = when {
         field.isWeight -> weightOptions(step.loadType, step.unit, current)
         field.isDuration -> secondsOptions(current)
+        field == Field.Rir -> withValue((0..MAX_RIR).map { it.toDouble() }, current)
         else -> repsOptions(current)
     }
 

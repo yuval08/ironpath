@@ -1,6 +1,7 @@
 package com.ironpath.watch
 
 import android.app.Application
+import android.os.PowerManager
 import android.os.SystemClock
 import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.AndroidViewModel
@@ -8,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import com.ironpath.watch.state.Editor
 import com.ironpath.watch.state.Field
 import com.ironpath.watch.state.Flash
+import com.ironpath.watch.state.HoldTimer
 import com.ironpath.watch.state.Phase
 import com.ironpath.watch.state.Prefill
 import com.ironpath.watch.state.Step
@@ -151,6 +153,8 @@ class WatchViewModel(app: Application) : AndroidViewModel(app) {
             snapshot = snapshot, phase = phase, loaded = true, editor = editor, flash = flash,
             selectedSetId = old.selectedSetId?.takeIf { snapshot.step(it) != null },
             peekDuringRest = old.peekDuringRest && !restChanged && snapshot.runningRest != null,
+            // Logged on the phone, removed or frozen meanwhile: nothing left to time.
+            hold = old.hold?.takeIf { h -> phase == Phase.Active && snapshot.step(h.setId)?.completed == false },
         )
     }
 
@@ -195,6 +199,59 @@ class WatchViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
         })
+    }
+
+    // ---- Hold timer --------------------------------------------------------------------------
+
+    /** Times the current hold; a rest still running ends here, or it would buzz in the middle of it. */
+    fun startHold() {
+        val step = _state.value.currentStep?.takeIf { it.hold && !it.completed && !it.review } ?: return
+        if (_state.value.hold != null) return
+        val timer = HoldTimer.start(step, SystemClock.elapsedRealtime())
+        _state.update { it.copy(hold = timer) }
+        if (demo != null) return
+        if (_state.value.snapshot.runningRest != null) skipRest()
+        viewModelScope.launch { runHold() }
+    }
+    fun tapHold() = moveHold { hold, now -> hold.tap(now) }
+    fun cancelHold() = _state.update { it.copy(hold = null) }
+
+    /** When the hold was last looked at, to tell which cue is due. */
+    private var holdSeen = 0L
+
+    private fun moveHold(move: (HoldTimer, Long) -> HoldTimer) {
+        val before = _state.value.hold ?: return
+        val now = SystemClock.elapsedRealtime()
+        val next = move(before, now)
+        before.cue(holdSeen, next, now)?.let { Haptics.hold(context, it) }
+        holdSeen = now
+        if (next == before) return
+        if (next.phase != HoldTimer.Phase.Done) { _state.update { it.copy(hold = next) }; return }
+        // Into the editor first, so a refused save keeps the seconds on screen behind "Done set".
+        val step = _state.value.snapshot.step(next.setId)
+        val editor = step?.let { s -> next.values().entries.fold(editorFor(s)) { e, (field, value) -> e.edit(field, value) } }
+        _state.update { it.copy(hold = null, editor = editor ?: it.editor, selectedSetId = next.setId, peekDuringRest = true) }
+        viewModelScope.launch {
+            // A refresh in flight would swallow the save.
+            while (_state.value.busy) delay(50)
+            if (_state.value.currentStep?.setId == next.setId) submit()
+        }
+    }
+
+    /** Ticks the hold; the wake lock keeps the cues on time when the wrist drops and the screen dims. */
+    private suspend fun runHold() {
+        val lock = context.getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ironpath:hold").apply { setReferenceCounted(false) }
+        try {
+            lock.acquire(HOLD_WAKE_MS)
+            holdSeen = SystemClock.elapsedRealtime()
+            while (true) {
+                val hold = _state.value.hold ?: return
+                val now = SystemClock.elapsedRealtime()
+                delay(((hold.nextChange(now) ?: Long.MAX_VALUE) - now).coerceIn(10, 250))
+                moveHold { h, at -> h.advance(at) }
+            }
+        } finally { if (lock.isHeld) lock.release() }
     }
 
     /** Drop segment of a completed working set: logs drop reps/weight and starts the set's rest. */
@@ -428,6 +485,7 @@ class WatchViewModel(app: Application) : AndroidViewModel(app) {
 
     companion object {
         const val UNDO_MS = 6000L
+        const val HOLD_WAKE_MS = 15 * 60_000L
         const val AMBIENT_POLL_MS = 5000L
     }
 }

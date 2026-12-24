@@ -1,5 +1,7 @@
 import type { CSSProperties } from 'react';
 import { Check } from 'lucide-react';
+import { withSideDuration } from '@/utils/gymExecution';
+import type { EffortField } from '@/utils/gymExecution';
 import type { EntryStyle, LoadType, SetResult } from '@/types';
 
 interface FieldSpec {
@@ -18,19 +20,6 @@ const HINTED: ReadonlySet<keyof SetResult> = new Set([
   'durationLeft',
   'durationRight',
 ]);
-
-/**
- * A per-side hold is only as long as its shorter side, so `durationSeconds` carries
- * the minimum — every reader built before schema v8 (PRs, export, the watch) keeps
- * working, while the two sides stay recorded on their own fields.
- */
-function withSideDuration(set: SetResult): SetResult {
-  if (set.durationLeft === undefined && set.durationRight === undefined) return set;
-  const sides = [set.durationLeft, set.durationRight].filter(
-    (v): v is number => typeof v === 'number',
-  );
-  return { ...set, durationSeconds: sides.length ? Math.min(...sides) : null };
-}
 
 /** Accept only the hints the user can see, leaving explicit values and effort intact. */
 export function acceptSetHints(
@@ -70,9 +59,6 @@ export function applyField(set: SetResult, key: keyof SetResult, value: number |
   }
   return next;
 }
-
-/** Which effort scale the exercise is logged against. */
-export type EffortField = 'rpe' | 'rir';
 
 /**
  * Which inputs a set shows. Driven by how the exercise is measured AND whether it

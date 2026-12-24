@@ -411,7 +411,7 @@ describe('sync v2 mutations (applyWatchMutation)', () => {
   });
   it('refuses unsupported entry styles and closed workouts', async () => {
     const changed = structuredClone(day);
-    changed.prescriptions[0]!.entryStyle = 'time';
+    changed.prescriptions[0]!.entryStyle = 'distance';
     await db.plans.put({ ...plan, weeks: [{ ...plan.weeks[0]!, days: [changed] }] });
     expect(await apply(mutation(1))).toMatchObject({ code: 'unsupportedStyle', review: true });
     await completeSession((await getSession(session.id))!);

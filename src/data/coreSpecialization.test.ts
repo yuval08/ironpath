@@ -517,7 +517,7 @@ describe('core specialization 9: weekly volume', () => {
 /* ------------------------------------------------------------------ */
 
 describe('core specialization 9: Japanese interval walking', () => {
-  it('runs 5 min warm-up, 5 x (3 min fast RPE 6-7 / 3 min recovery RPE 3-4), 5 min cool-down = 40 min', () => {
+  it('runs 5 x (3 min slow RPE 3-4 / 3 min fast RPE 6-7), then a 5 min cool-down = 35 min', () => {
     for (const d of weeks.flatMap((w) => w.days).filter(isCardio)) {
       expect(d.prescriptions).toHaveLength(1);
       const walk = d.prescriptions[0]!;
@@ -528,14 +528,14 @@ describe('core specialization 9: Japanese interval walking', () => {
         0,
       ]);
       expect(walk.intervals).toEqual({
-        warmUpSeconds: 300,
+        warmUpSeconds: 0,
         cycles: 5,
         work: { seconds: 180, label: 'Fast walk', rpeLow: 6, rpeHigh: 7 },
-        recover: { seconds: 180, label: 'Recovery walk', rpeLow: 3, rpeHigh: 4 },
+        recover: { seconds: 180, label: 'Slow walk', rpeLow: 3, rpeHigh: 4 },
         coolDownSeconds: 300,
       });
-      expect(intervalTotalSeconds(walk)).toBe(40 * 60);
-      expect(d.estimatedMinutes).toBe(40);
+      expect(intervalTotalSeconds(walk)).toBe(35 * 60);
+      expect(d.estimatedMinutes).toBe(35);
     }
   });
 });

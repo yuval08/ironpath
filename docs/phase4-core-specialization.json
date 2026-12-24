@@ -207,7 +207,7 @@
       "weekday": "tuesday",
       "dayType": "cardioA",
       "title": "Japanese Interval Walking — Tuesday",
-      "focus": "Aerobic conditioning: 5 x (3 min fast / 3 min recovery) walking, no running",
+      "focus": "Aerobic conditioning: 5 x (3 min slow / 3 min fast) walking, no running",
       "blocks": [
         {
           "key": "W",
@@ -221,7 +221,7 @@
               "entryStyle": "intervals",
               "restSeconds": 0,
               "intervals": {
-                "warmUpSeconds": 300,
+                "warmUpSeconds": 0,
                 "cycles": 5,
                 "work": {
                   "seconds": 180,
@@ -230,12 +230,12 @@
                 },
                 "recover": {
                   "seconds": 180,
-                  "label": "Recovery walk",
+                  "label": "Slow walk",
                   "rpe": [3, 4]
                 },
                 "coolDownSeconds": 300
               },
-              "notes": "Warm-up 5 min comfortable, then five cycles of 3 min fast walking (RPE 6–7) and 3 min recovery walking (RPE 3–4), then 5 min cool-down. Total 40 min. Do not run. Log speed, incline, distance and heart rate when available."
+              "notes": "No warm-up: five cycles of 3 min slow walking (RPE 3–4) then 3 min fast walking (RPE 6–7), then 5 min cool-down. Total 35 min. Do not run. Log speed, incline, distance and heart rate when available."
             }
           ]
         }
@@ -409,7 +409,7 @@
       "weekday": "thursday",
       "dayType": "cardioB",
       "title": "Japanese Interval Walking — Thursday",
-      "focus": "Aerobic conditioning: 5 x (3 min fast / 3 min recovery) walking, no running",
+      "focus": "Aerobic conditioning: 5 x (3 min slow / 3 min fast) walking, no running",
       "blocks": [
         {
           "key": "W",
@@ -423,7 +423,7 @@
               "entryStyle": "intervals",
               "restSeconds": 0,
               "intervals": {
-                "warmUpSeconds": 300,
+                "warmUpSeconds": 0,
                 "cycles": 5,
                 "work": {
                   "seconds": 180,
@@ -432,12 +432,12 @@
                 },
                 "recover": {
                   "seconds": 180,
-                  "label": "Recovery walk",
+                  "label": "Slow walk",
                   "rpe": [3, 4]
                 },
                 "coolDownSeconds": 300
               },
-              "notes": "Warm-up 5 min comfortable, then five cycles of 3 min fast walking (RPE 6–7) and 3 min recovery walking (RPE 3–4), then 5 min cool-down. Total 40 min. Do not run. Log speed, incline, distance and heart rate when available."
+              "notes": "No warm-up: five cycles of 3 min slow walking (RPE 3–4) then 3 min fast walking (RPE 6–7), then 5 min cool-down. Total 35 min. Do not run. Log speed, incline, distance and heart rate when available."
             }
           ]
         }

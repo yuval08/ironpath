@@ -18,37 +18,37 @@ const plan: IntervalPlan = {
   warmUpSeconds: 300,
   cycles: 5,
   work: { seconds: 180, label: 'Fast walk', rpeLow: 6, rpeHigh: 7 },
-  recover: { seconds: 180, label: 'Recovery walk', rpeLow: 3, rpeHigh: 4 },
+  recover: { seconds: 180, label: 'Slow walk', rpeLow: 3, rpeHigh: 4 },
   coolDownSeconds: 300,
 };
 const T0 = Date.parse('2026-12-15T07:00:00.000Z');
 const min = (m: number) => m * 60_000;
 
 describe('intervalSteps', () => {
-  it('lays out warm-up, 5 x (fast + recovery) and cool-down for 40 minutes', () => {
+  it('lays out warm-up, 5 x (slow + fast) and cool-down for 40 minutes', () => {
     const steps = intervalSteps(plan);
     expect(steps.map((s) => s.title)).toEqual([
       'Warm-up',
+      'Slow 1 of 5',
       'Fast 1 of 5',
-      'Recovery 1 of 5',
+      'Slow 2 of 5',
       'Fast 2 of 5',
-      'Recovery 2 of 5',
+      'Slow 3 of 5',
       'Fast 3 of 5',
-      'Recovery 3 of 5',
+      'Slow 4 of 5',
       'Fast 4 of 5',
-      'Recovery 4 of 5',
+      'Slow 5 of 5',
       'Fast 5 of 5',
-      'Recovery 5 of 5',
       'Cool-down',
     ]);
     const last = steps[steps.length - 1]!;
     expect(last.startOffset + last.seconds).toBe(40 * 60);
-    expect(steps[1]).toMatchObject({ kind: 'work', index: 1, rpeLow: 6, rpeHigh: 7 });
+    expect(steps[1]).toMatchObject({ kind: 'recover', index: 1, rpeLow: 3, rpeHigh: 4 });
   });
 
   it('skips a zero-length warm-up or cool-down', () => {
     const steps = intervalSteps({ ...plan, warmUpSeconds: 0, coolDownSeconds: 0 });
-    expect(steps[0]!.title).toBe('Fast 1 of 5');
+    expect(steps[0]!.title).toBe('Slow 1 of 5');
     expect(steps).toHaveLength(10);
   });
 });
@@ -58,7 +58,7 @@ describe('intervalState', () => {
     const s = intervalState(plan, [], T0);
     expect(s).toMatchObject({ status: 'idle', segmentRemaining: 300, totalRemaining: 2400 });
     expect(s.current!.title).toBe('Warm-up');
-    expect(s.next!.title).toBe('Fast 1 of 5');
+    expect(s.next!.title).toBe('Slow 1 of 5');
   });
 
   it('derives the segment from wall-clock time', () => {
@@ -67,11 +67,11 @@ describe('intervalState', () => {
       status: 'running',
       segmentRemaining: 30,
     });
-    const fast2 = intervalState(plan, log, T0 + min(5 + 6 + 1));
-    expect(fast2.current!.title).toBe('Fast 2 of 5');
-    expect(fast2.segmentRemaining).toBe(120);
-    expect(fast2.totalRemaining).toBe(2400 - 12 * 60);
-    expect(fast2.next!.title).toBe('Recovery 2 of 5');
+    const slow2 = intervalState(plan, log, T0 + min(5 + 6 + 1));
+    expect(slow2.current!.title).toBe('Slow 2 of 5');
+    expect(slow2.segmentRemaining).toBe(120);
+    expect(slow2.totalRemaining).toBe(2400 - 12 * 60);
+    expect(slow2.next!.title).toBe('Fast 2 of 5');
     expect(intervalState(plan, log, T0 + min(36)).current!.title).toBe('Cool-down');
     expect(intervalState(plan, log, T0 + min(36)).next).toBeNull();
   });
@@ -92,7 +92,7 @@ describe('intervalState', () => {
     const running = intervalState(plan, log, T0 + min(34));
     expect(running.status).toBe('running');
     expect(running.elapsedMs).toBe(min(6));
-    expect(running.current!.title).toBe('Fast 1 of 5');
+    expect(running.current!.title).toBe('Slow 1 of 5');
     expect(running.segmentRemaining).toBe(120);
   });
 });
@@ -107,7 +107,7 @@ describe('the persisted log', () => {
         startedAt: '2026-12-15T07:00:00.000Z',
         endedAt: '2026-12-15T07:05:00.000Z',
       },
-      { segment: 'work', index: 1, startedAt: '2026-12-15T07:05:00.000Z', endedAt: null },
+      { segment: 'recover', index: 1, startedAt: '2026-12-15T07:05:00.000Z', endedAt: null },
     ]);
     // Idempotent: normalizing again changes nothing, and state is unchanged.
     expect(normalizeIntervalLog(plan, log, T0 + min(7))).toEqual(log);
@@ -127,8 +127,8 @@ describe('the persisted log', () => {
     log = resumeIntervals(plan, log, T0 + min(10));
     expect(log.map((e) => [e.segment, e.index, e.endedAt == null])).toEqual([
       ['warmUp', 0, false],
-      ['work', 1, false],
-      ['work', 1, true],
+      ['recover', 1, false],
+      ['recover', 1, true],
     ]);
     expect(log[2]!.startedAt).toBe('2026-12-15T07:10:00.000Z');
   });
@@ -145,11 +145,11 @@ describe('upcomingTransitions', () => {
     const all = upcomingTransitions(plan, log, T0);
     expect(all).toHaveLength(12);
     expect(all[0]).toMatchObject({ at: T0 + min(5) });
-    expect(all[0]!.to!.title).toBe('Fast 1 of 5');
+    expect(all[0]!.to!.title).toBe('Slow 1 of 5');
     expect(all[11]!.at).toBe(T0 + min(40));
     expect(all[11]!.to).toBeNull();
     const later = upcomingTransitions(plan, log, T0 + min(12));
-    expect(later[0]!.from.title).toBe('Fast 2 of 5');
+    expect(later[0]!.from.title).toBe('Slow 2 of 5');
     expect(later[0]!.at).toBe(T0 + min(14));
   });
 
@@ -167,7 +167,7 @@ describe('copy', () => {
       ...steps.map((to) => transitionMessage({ to })),
       transitionMessage({ to: null }),
     ];
-    expect(messages[1]).toEqual({ title: 'Fast 1 of 5', body: 'Fast walk · RPE 6–7 · 3:00' });
+    expect(messages[1]).toEqual({ title: 'Slow 1 of 5', body: 'Slow walk · RPE 3–4 · 3:00' });
     expect(messages[0]!.body).toBe('Comfortable walk · 5:00');
     for (const m of messages) expect(`${m.title} ${m.body}`).not.toMatch(/\brun/i);
   });

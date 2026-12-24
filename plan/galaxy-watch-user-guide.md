@@ -89,8 +89,13 @@ The workout is a pager; swipe left and right between three pages:
 - **Now** shows the current set, or the rest screen while a rest runs.
   - **Current set:** exercise name (with a superset badge such as `A1`), set
     position, value tiles for reps and weight (`L / R` for per-side reps), and the
-    target line. Values are pre-filled from what is already logged, then the target,
-    then your previous set.
+    target line. Values are pre-filled from what is already logged, then the set's own
+    ramp plan, then the same set last time, then your previous set of the same kind.
+  - **RIR** (on exercises logged in RIR, not on ramp sets): tap it to enter the reps
+    you had left. It is optional and never filled in for you.
+  - **Start hold** replaces Done set on planks, carries and hangs: 5 s to get ready,
+    then the hold, then the other side if there is one. **Stop** logs the seconds
+    really held. To enter seconds by hand, tap the tile; the button is then Done set.
   - **Done set** (the button at the bottom edge) logs the values shown in one tap.
     The tap is your explicit acceptance; targets are never stored on their own.
   - **Changing a value:** tap its tile, turn the bezel/crown (one step per detent,
@@ -98,7 +103,7 @@ The workout is a pager; swipe left and right between three pages:
     to discard. **‹ Target ›** fills the target value.
   - **Undo:** an **Undo** pill shows for 6 seconds after Done set; later, use
     **Undo last set** on Progress.
-  - Unsupported entry styles (time, distance, steps, treadmill) show **Log on
+  - Unsupported entry styles (distance, steps, treadmill) show **Log on
     phone**; rest still works.
 - **Exercises** lists each exercise with working sets done/total. Tap one to jump
   to its next set.

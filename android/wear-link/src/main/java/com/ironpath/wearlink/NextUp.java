@@ -78,6 +78,9 @@ public final class NextUp {
     private static Object weight(JSONObject step) throws Exception {
         Object actual = step.getJSONObject("actual").opt("weight");
         if (actual instanceof Number) return actual;
+        // Protocol 5: the same set last time, as nextUp.ts reads it from setHint().
+        JSONObject hint = step.optJSONObject("hint");
+        if (hint != null && hint.opt("weight") instanceof Number) return hint.get("weight");
         Object recommended = step.opt("recommendedWeight");
         return recommended instanceof Number ? recommended : JSONObject.NULL;
     }

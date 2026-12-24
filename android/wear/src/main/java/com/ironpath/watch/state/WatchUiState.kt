@@ -12,10 +12,14 @@ enum class Field(val key: String) {
     Reps("reps"), RepsLeft("repsLeft"), RepsRight("repsRight"), Weight("weight"),
     /** Protocol 3: timePerSide holds, seconds. */
     DurationLeft("durationLeft"), DurationRight("durationRight"),
+    /** Protocol 5: `time` holds, seconds. */
+    Duration("durationSeconds"),
+    /** Reps in reserve; optional, never pre-filled. */
+    Rir("rir"),
     /** Protocol 3: the drop segment after a working set (SetResult.drops[0] on the phone). */
     DropReps("dropReps"), DropWeight("dropWeight");
     val isWeight get() = this == Weight || this == DropWeight
-    val isDuration get() = this == DurationLeft || this == DurationRight
+    val isDuration get() = this == Duration || this == DurationLeft || this == DurationRight
     companion object { fun of(key: String): Field? = entries.firstOrNull { it.key == key } }
 }
 
@@ -33,6 +37,7 @@ data class SetValues(
     val durationSeconds: Double? = null,
     val avgHeartRate: Double? = null,
     val maxHeartRate: Double? = null,
+    val rir: Double? = null,
 ) {
     operator fun get(field: Field): Double? = when (field) {
         Field.Reps -> reps
@@ -43,6 +48,8 @@ data class SetValues(
         Field.DurationRight -> durationRight
         Field.DropReps -> dropReps
         Field.DropWeight -> dropWeight
+        Field.Duration -> durationSeconds
+        Field.Rir -> rir
     }
 }
 
@@ -94,9 +101,16 @@ data class Step(
     val walkClock: WalkClock? = null,
     /** [walkClock] predates a walk tap made on this watch: do not follow it yet. */
     val walkPending: Boolean = false,
+    /** Protocol 5: the same set last time, as the phone shows it in grey. */
+    val hint: SetValues? = null,
+    /** Protocol 5: this exercise is logged in RIR. */
+    val rirEffort: Boolean = false,
 ) {
     val perSide get() = entryStyle == "repsPerSide"
     val timedSides get() = entryStyle == "timePerSide"
+    /** A hold measured in seconds, once or per side: the hold timer applies. */
+    val hold get() = timedSides || entryStyle == "time"
+    val showsRir get() = rirEffort && !isWarmUp && !walk
     val walk get() = entryStyle == "intervals" && intervals != null
     val hasWeight get() = loadType in WEIGHTED_LOADS
     val completed get() = actual.completed
@@ -105,10 +119,16 @@ data class Step(
     /** Fields the watch may edit for this step, in display order. */
     val fields: List<Field>
         get() = when {
-            timedSides -> listOf(Field.DurationLeft, Field.DurationRight)
             walk -> emptyList()
-            else -> (if (perSide) listOf(Field.RepsLeft, Field.RepsRight) else listOf(Field.Reps)) +
-                (if (hasWeight) listOf(Field.Weight) else emptyList())
+            else -> measured + (if (hasWeight) listOf(Field.Weight) else emptyList()) + (if (showsRir) listOf(Field.Rir) else emptyList())
+        }
+    /** The fields that say how much was done: reps or seconds, once or per side. */
+    val measured: List<Field>
+        get() = when {
+            timedSides -> listOf(Field.DurationLeft, Field.DurationRight)
+            hold -> listOf(Field.Duration)
+            perSide -> listOf(Field.RepsLeft, Field.RepsRight)
+            else -> listOf(Field.Reps)
         }
     val position get() = if (isWarmUp) "Ramp $rampNumber" else "Set $workingNumber of $workingTotal"
     val title get() = if (slot != null) "$slot · $name" else name
@@ -285,10 +305,12 @@ data class WatchUiState(
     val testResult: Pair<String, String>? = null,
     /** The interval walk in progress on this watch (protocol 3), or one that ended but is not saved yet. */
     val walk: WalkSession? = null,
+    /** The hold being timed on this watch. */
+    val hold: HoldTimer? = null,
 ) {
-    /** The set S2 shows: the explicit pick, else a pending drop, else the store's next step. */
-    val currentStep: Step? get() = snapshot.step(selectedSetId) ?: snapshot.step(snapshot.pendingDrop)
+    /** The set S2 shows: the hold being timed, else the explicit pick, else a pending drop, else the store's next step. */
+    val currentStep: Step? get() = snapshot.step(hold?.setId) ?: snapshot.step(selectedSetId) ?: snapshot.step(snapshot.pendingDrop)
         ?: snapshot.step(snapshot.next?.setId)
     /** A walk in progress owns the first page; one that ended (saved or not) never hides a rest. */
-    val showRest get() = snapshot.runningRest != null && !peekDuringRest && walk?.ended != false
+    val showRest get() = snapshot.runningRest != null && !peekDuringRest && hold == null && walk?.ended != false
 }

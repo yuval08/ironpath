@@ -2,6 +2,7 @@ package com.ironpath.watch.state
 
 /**
  * Interval walk structure (protocol 3 step `intervals`): warm-up, [cycles] × (work + recover), cool-down.
+ * With [slowFirst] (protocol 5) each cycle runs recover before work.
  * Total seconds = warmUpSeconds + cycles × (work + recover) + coolDownSeconds, as `intervalTotalSeconds` on the phone.
  */
 data class IntervalPlan(
@@ -10,6 +11,7 @@ data class IntervalPlan(
     val work: Segment,
     val recover: Segment,
     val coolDownSeconds: Int,
+    val slowFirst: Boolean = false,
 ) {
     data class Segment(val seconds: Int, val label: String, val rpeLow: Double, val rpeHigh: Double)
 
@@ -30,8 +32,9 @@ data class IntervalPlan(
         buildList {
             if (warmUpSeconds > 0) add(Piece(Kind.WarmUp, 0, warmUpSeconds, "Warm-up", null))
             for (i in 1..cycles) {
-                add(Piece(Kind.Work, i, work.seconds, work.label, rpe(work)))
-                add(Piece(Kind.Recover, i, recover.seconds, recover.label, rpe(recover)))
+                val fast = Piece(Kind.Work, i, work.seconds, work.label, rpe(work))
+                val slow = Piece(Kind.Recover, i, recover.seconds, recover.label, rpe(recover))
+                addAll(if (slowFirst) listOf(slow, fast) else listOf(fast, slow))
             }
             if (coolDownSeconds > 0) add(Piece(Kind.CoolDown, 0, coolDownSeconds, "Cool-down", null))
         }

@@ -147,9 +147,13 @@ export const WATCH_PROTOCOL_V2 = 2;
  * extra entry never breaks a v2 pair.
  */
 export const WATCH_PROTOCOL_EXT = 3;
-/** 3: Phase 4 step extensions and heart rate. 4: the interval walk clock is shared (walk ops + step clock). */
-export const WATCH_PROTOCOLS = [1, 2, 3, 4] as const;
+/**
+ * 3: Phase 4 step extensions and heart rate. 4: the interval walk clock is shared (walk ops + step clock).
+ * 5: per-set `hint`, `time` holds and slow-first walks.
+ */
+export const WATCH_PROTOCOLS = [1, 2, 3, 4, 5] as const;
 export const WATCH_PROTOCOL_WALK = 4;
+export const WATCH_PROTOCOL_PLAN = 5;
 export const WATCH_MAX_MUTATION_BYTES = 8 * 1024;
 export const WATCH_MAX_REST_BYTES = 4 * 1024;
 export const WATCH_SET_FIELDS = [
@@ -219,9 +223,7 @@ export type ResultCode = (typeof RESULT_CODES)[number];
 export const MUTATION_OPS = ['complete', 'edit', 'undo', 'resolve', 'walk'] as const;
 export const WALK_ACTIONS = ['start', 'pause', 'resume'] as const;
 /** Protocol 4: a start/pause/resume tap on the watch's interval walk, at the watch's wall time. */
-export const walkTapSchema = z
-  .object({ action: z.enum(WALK_ACTIONS), atWall: count })
-  .strict();
+export const walkTapSchema = z.object({ action: z.enum(WALK_ACTIONS), atWall: count }).strict();
 export type WalkTap = z.infer<typeof walkTapSchema>;
 
 const uuid = z.string().uuid();
@@ -283,11 +285,25 @@ export const watchStepExtShape = {
     })
     .strict()
     .optional(),
-  /** timePerSide target hold, seconds. */
+  /** Target hold in seconds: timePerSide, and `time` from protocol 5. */
   timed: z
     .object({
       low: z.number().int().min(0).max(86_400).nullable(),
       high: z.number().int().min(0).max(86_400).nullable(),
+    })
+    .strict()
+    .optional(),
+  /** Protocol 5: the same set last time (the phone's grey hints) and the effort scale logged. */
+  hint: z
+    .object({
+      weight: metric,
+      reps: metric,
+      repsLeft: metric,
+      repsRight: metric,
+      durationSeconds: metric,
+      durationLeft: metric,
+      durationRight: metric,
+      effort: z.enum(['rir', 'rpe']),
     })
     .strict()
     .optional(),
@@ -299,6 +315,8 @@ export const watchStepExtShape = {
       work: intervalSegmentWire,
       recover: intervalSegmentWire,
       coolDownSeconds: z.number().int().min(0).max(86_400),
+      /** Protocol 5: each cycle runs `recover` before `work`. */
+      slowFirst: z.boolean().optional(),
       /**
        * Protocol 4: the phone's walk clock. `activeMs` is the active time of closed spans;
        * `runningSinceWall` the start of the open span (null while paused). Null before Start.

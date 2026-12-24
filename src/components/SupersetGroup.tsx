@@ -53,6 +53,7 @@ export function SupersetGroup({
   autoAdvance = true,
   onChange,
   onRest,
+  onSetLogged,
 }: {
   members: SupersetMember[];
   weightUnit: string;
@@ -65,6 +66,7 @@ export function SupersetGroup({
   autoAdvance?: boolean;
   onChange: (next: ExerciseResult) => void;
   onRest: (seconds: number) => void;
+  onSetLogged?: (prescriptionId: string, setId: string) => void;
 }) {
   // Which member last logged a set; drives the inline "next slot" hint.
   const [hintFor, setHintFor] = useState<string | null>(null);
@@ -158,6 +160,7 @@ export function SupersetGroup({
               onToggleExpand={() => onToggleExpand(member.prescription.id)}
               onChange={onChange}
               onRest={onRest}
+              onSetLogged={(setId) => onSetLogged?.(member.prescription.id, setId)}
             />
           );
         })}

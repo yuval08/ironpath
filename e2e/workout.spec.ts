@@ -248,6 +248,7 @@ test.describe('Ironpath — hypertrophy block', () => {
       .getByRole('button', { name: /Mark set/ })
       .first()
       .click();
+    await page.locator('.set-logged').getByRole('button', { name: 'Done' }).click();
     await expect(page.locator('.rest-overlay')).toBeHidden();
 
     // A1 collapses and A2 opens — the app walks the pairing rather than describing it.
@@ -265,6 +266,7 @@ test.describe('Ironpath — hypertrophy block', () => {
       .getByRole('button', { name: /Mark set/ })
       .first()
       .click();
+    await page.locator('.set-logged').getByRole('button', { name: 'Done' }).click();
     const skip = page.getByRole('button', { name: 'Skip rest' });
     if (await skip.isVisible().catch(() => false)) await skip.click();
     await expect(a1.getByRole('button', { name: /Band-Assisted Pull-Up/ })).toHaveAttribute(

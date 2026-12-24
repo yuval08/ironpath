@@ -62,5 +62,6 @@ internal fun JSONObject.numberOrNull(key: String): Double? =
 fun SetValues.toJson(): JSONObject = JSONObject().put("completed", completed)
     .put("reps", reps ?: JSONObject.NULL).put("repsLeft", repsLeft ?: JSONObject.NULL)
     .put("repsRight", repsRight ?: JSONObject.NULL).put("weight", weight ?: JSONObject.NULL)
+    .put("rir", rir ?: JSONObject.NULL).put("durationSeconds", durationSeconds ?: JSONObject.NULL)
     .put("durationLeft", durationLeft ?: JSONObject.NULL).put("durationRight", durationRight ?: JSONObject.NULL)
     .put("dropReps", dropReps ?: JSONObject.NULL).put("dropWeight", dropWeight ?: JSONObject.NULL)

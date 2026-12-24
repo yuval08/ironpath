@@ -31,6 +31,8 @@ fun ValueTile(
     edited: Boolean = false,
     stale: Boolean = false,
     textValue: Boolean = false,
+    /** One of three tiles in a row: smaller numbers, so "62.5" and "30/30" still fit. */
+    dense: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
     val border = when {
@@ -39,8 +41,8 @@ fun ValueTile(
         else -> null
     }
     val style = when {
-        textValue -> MaterialTheme.typography.titleSmall
-        value.length > 3 -> MaterialTheme.typography.numeralSmall
+        textValue || (dense && value.length > 3) -> MaterialTheme.typography.titleSmall
+        dense || value.length > 3 -> MaterialTheme.typography.numeralSmall
         else -> MaterialTheme.typography.numeralMedium
     }.let { it.copy(lineHeight = it.fontSize) } // tight lines keep the tile at 64 dp
     Card(

@@ -20,7 +20,7 @@ export interface IntervalStep {
   label: string;
   rpeLow: number | null;
   rpeHigh: number | null;
-  /** Display title: "Warm-up", "Fast 2 of 5", "Recovery 2 of 5", "Cool-down". */
+  /** Display title: "Warm-up", "Slow 2 of 5", "Fast 2 of 5", "Cool-down". */
   title: string;
 }
 
@@ -61,7 +61,7 @@ export function stepTitle(kind: IntervalSegmentKind, index: number, cycles: numb
     case 'work':
       return `Fast ${index} of ${cycles}`;
     case 'recover':
-      return `Recovery ${index} of ${cycles}`;
+      return `Slow ${index} of ${cycles}`;
   }
 }
 
@@ -92,8 +92,8 @@ export function intervalSteps(plan: IntervalPlan): IntervalStep[] {
     offset += seconds;
   };
   push('warmUp', 0, plan.warmUpSeconds, 'Comfortable walk', null, null);
+  // Japanese interval walking: every cycle is slow first, then fast.
   for (let cycle = 1; cycle <= plan.cycles; cycle += 1) {
-    push('work', cycle, plan.work.seconds, plan.work.label, plan.work.rpeLow, plan.work.rpeHigh);
     push(
       'recover',
       cycle,
@@ -102,6 +102,7 @@ export function intervalSteps(plan: IntervalPlan): IntervalStep[] {
       plan.recover.rpeLow,
       plan.recover.rpeHigh,
     );
+    push('work', cycle, plan.work.seconds, plan.work.label, plan.work.rpeLow, plan.work.rpeHigh);
   }
   push('coolDown', 0, plan.coolDownSeconds, 'Comfortable walk', null, null);
   return steps;

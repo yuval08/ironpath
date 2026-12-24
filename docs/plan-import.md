@@ -151,16 +151,17 @@ externally loaded exercises (machine, cable, dumbbell, barbell, kettlebell).
 ```json
 "entryStyle": "intervals",
 "intervals": {
-  "warmUpSeconds": 300,
+  "warmUpSeconds": 0,
   "cycles": 5,
   "work": { "seconds": 180, "label": "Fast walk", "rpe": [6, 7] },
-  "recover": { "seconds": 180, "label": "Recovery walk", "rpe": [3, 4] },
+  "recover": { "seconds": 180, "label": "Slow walk", "rpe": [3, 4] },
   "coolDownSeconds": 300
 }
 ```
 
 An interval exercise needs no `reps` or `seconds`; its duration is
-warm-up + cycles × (work + recover) + cool-down.
+warm-up + cycles × (work + recover) + cool-down. Every cycle runs `recover` (slow) first,
+then `work` (fast). `warmUpSeconds` and `coolDownSeconds` may be `0`.
 
 Distance and treadmill entries can be logged, but this definition format has no
 prescribed-distance, treadmill speed/incline, or minutes fields. It still requires

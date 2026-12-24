@@ -402,7 +402,7 @@ function IntervalWalkTimer({
           </div>
           <div className="grid-2">
             {field('workSpeed', `Fast speed (${speedUnit})`, 0.1, 'decimal')}
-            {field('recoverSpeed', `Recovery speed (${speedUnit})`, 0.1, 'decimal')}
+            {field('recoverSpeed', `Slow speed (${speedUnit})`, 0.1, 'decimal')}
             {field('incline', 'Incline %', 0.5, 'decimal')}
             {field('distance', `Distance (${distanceUnit})`, 0.01, 'decimal')}
             {field('avgHr', 'Avg HR (bpm)', 1, 'numeric')}
@@ -444,7 +444,7 @@ function IntervalWalkTimer({
           <div className="muted tiny">
             {[
               set.workSpeed != null ? `fast ${set.workSpeed} ${speedUnit}` : null,
-              set.recoverSpeed != null ? `recovery ${set.recoverSpeed} ${speedUnit}` : null,
+              set.recoverSpeed != null ? `slow ${set.recoverSpeed} ${speedUnit}` : null,
               set.treadmillIncline != null ? `incline ${set.treadmillIncline}%` : null,
               set.avgHeartRate != null
                 ? `HR ${set.avgHeartRate}${set.maxHeartRate != null ? ` / ${set.maxHeartRate} max` : ''}`

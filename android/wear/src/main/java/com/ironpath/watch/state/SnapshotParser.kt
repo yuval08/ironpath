@@ -119,7 +119,9 @@ object SnapshotParser {
                 dropReps = actual.numberOrNull("dropReps"), dropWeight = actual.numberOrNull("dropWeight"),
                 dropCompleted = actual.optBoolean("dropCompleted"), durationSeconds = actual.numberOrNull("durationSeconds"),
                 avgHeartRate = actual.numberOrNull("avgHeartRate"), maxHeartRate = actual.numberOrNull("maxHeartRate"),
+                rir = actual.numberOrNull("rir"),
             ),
+            hint = json.obj("hint")?.let(::hint), rirEffort = json.obj("hint")?.optString("effort") == "rir",
             ramp = json.obj("ramp")?.let { RampPlan(if (it.isNull("reps")) null else it.optInt("reps"), it.numberOrNull("percent"), it.nullableString("note"), it.numberOrNull("weight")) },
             drop = json.obj("drop")?.let {
                 DropPlan(it.optInt("drops", 1), it.optDouble("reductionPercent", 25.0), it.optInt("repsLow"), it.optInt("repsHigh"),
@@ -134,13 +136,21 @@ object SnapshotParser {
         )
     }
 
+    private fun hint(json: JSONObject) = SetValues(
+        weight = json.numberOrNull("weight"), reps = json.numberOrNull("reps"),
+        repsLeft = json.numberOrNull("repsLeft"), repsRight = json.numberOrNull("repsRight"),
+        durationSeconds = json.numberOrNull("durationSeconds"),
+        durationLeft = json.numberOrNull("durationLeft"), durationRight = json.numberOrNull("durationRight"),
+    )
+
     private fun intervalPlan(json: JSONObject): IntervalPlan? {
         fun segment(key: String) = json.obj(key)?.let {
             IntervalPlan.Segment(it.optInt("seconds"), it.optString("label"), it.optDouble("rpeLow", 0.0), it.optDouble("rpeHigh", 0.0))
         }
         val work = segment("work") ?: return null
         val recover = segment("recover") ?: return null
-        return IntervalPlan(json.optInt("warmUpSeconds"), json.optInt("cycles", 1).coerceAtLeast(1), work, recover, json.optInt("coolDownSeconds"))
+        return IntervalPlan(json.optInt("warmUpSeconds"), json.optInt("cycles", 1).coerceAtLeast(1), work, recover, json.optInt("coolDownSeconds"),
+            json.optBoolean("slowFirst"))
     }
 
     private fun next(json: JSONObject) = NextUp(

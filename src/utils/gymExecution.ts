@@ -7,6 +7,31 @@ import type {
   SetResult,
 } from '@/types';
 
+/** Which effort scale the exercise is logged against. */
+export type EffortField = 'rpe' | 'rir';
+
+/** Hypertrophy work is prescribed in RIR; the resilience block still logs RPE. */
+export function effortFor(
+  prescription: Pick<ExercisePrescription, 'progressionType' | 'targetRirLow' | 'targetRirHigh'>,
+): EffortField {
+  const { progressionType, targetRirLow, targetRirHigh } = prescription;
+  if (progressionType === 'double' || progressionType === 'bandAssist') return 'rir';
+  return targetRirLow != null || targetRirHigh != null ? 'rir' : 'rpe';
+}
+
+/**
+ * A per-side hold is only as long as its shorter side, so `durationSeconds` carries
+ * the minimum — every reader built before schema v8 (PRs, export, the watch) keeps
+ * working, while the two sides stay recorded on their own fields.
+ */
+export function withSideDuration(set: SetResult): SetResult {
+  if (set.durationLeft === undefined && set.durationRight === undefined) return set;
+  const sides = [set.durationLeft, set.durationRight].filter(
+    (v): v is number => typeof v === 'number',
+  );
+  return { ...set, durationSeconds: sides.length ? Math.min(...sides) : null };
+}
+
 /**
  * Pure rules for the Phase 4 gym engine: prescribed ramp sets (reps @ % of the
  * working weight), drop segments that extend one working set, and the rest each

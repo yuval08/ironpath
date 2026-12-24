@@ -352,7 +352,7 @@ public final class WorkProtocol {
             JSONObject step = steps.getJSONObject(i);
             keys(step, req("setId", "prescriptionId", "exerciseId", "name", "setNumber", "workingNumber", "workingTotal",
                 "isWarmUp", "entryStyle", "loadType", "unit", "target", "recommendedWeight", "band", "restAfter", "supported",
-                "actual", "slot", "group", "bandLabel", "review"), "ramp", "drop", "timed", "intervals");
+                "actual", "slot", "group", "bandLabel", "review"), "ramp", "drop", "timed", "intervals", "hint");
             if (!ids.add(string(step, "setId", 512))) throw new IllegalArgumentException("Duplicate set ID");
             string(step, "prescriptionId", 512); string(step, "exerciseId", 512); text(step, "name", 256);
             range(step, "setNumber", 1, 9007199254740991L); count(step, "workingNumber"); count(step, "workingTotal");
@@ -385,9 +385,17 @@ public final class WorkProtocol {
             keys(timed, req("low", "high"));
             for (String key : new String[]{"low", "high"}) if (timed.get(key) != JSONObject.NULL) range(timed, key, 0, 86400);
         }
+        if (step.has("hint")) {
+            JSONObject hint = step.getJSONObject("hint");
+            String[] values = {"weight", "reps", "repsLeft", "repsRight", "durationSeconds", "durationLeft", "durationRight"};
+            keys(hint, req("weight", "reps", "repsLeft", "repsRight", "durationSeconds", "durationLeft", "durationRight", "effort"));
+            for (String key : values) metric(hint.get(key), 100000);
+            oneOf(hint, "effort", "rir", "rpe");
+        }
         if (step.has("intervals")) {
             JSONObject plan = step.getJSONObject("intervals");
-            keys(plan, req("warmUpSeconds", "cycles", "work", "recover", "coolDownSeconds"), "clock");
+            keys(plan, req("warmUpSeconds", "cycles", "work", "recover", "coolDownSeconds"), "clock", "slowFirst");
+            if (plan.has("slowFirst")) bool(plan, "slowFirst");
             if (plan.has("clock") && plan.get("clock") != JSONObject.NULL) {
                 JSONObject clock = plan.getJSONObject("clock");
                 keys(clock, req("activeMs", "runningSinceWall"));

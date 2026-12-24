@@ -3,6 +3,7 @@ package com.ironpath.watch.ui.preview
 import android.os.SystemClock
 import com.ironpath.watch.state.Editor
 import com.ironpath.watch.state.Field
+import com.ironpath.watch.state.HoldTimer
 import com.ironpath.watch.state.SnapshotParser
 import com.ironpath.watch.state.WatchSnapshot
 import com.ironpath.watch.state.WatchUiState
@@ -15,7 +16,7 @@ import org.json.JSONObject
  */
 object Samples {
     val NAMES = listOf("idle", "set", "edited", "rest", "perside", "band", "review", "unsupported", "done", "empty",
-        "finishing", "phone", "closed", "closedWarn", "update", "saved", "waiting", "synced")
+        "rir", "plank", "carry", "hold", "finishing", "phone", "closed", "closedWarn", "update", "saved", "waiting", "synced")
 
     fun state(name: String): WatchUiState {
         val snapshot = snapshot(name)
@@ -24,6 +25,7 @@ object Samples {
             undoPillUntil = if (name == "rest") now + 4000 else 0)
         // "edited": the user dialled a heavier weight in S3 (primary outline on the tile).
         val step = base.currentStep
+        if (name == "hold" && step != null) return base.copy(hold = HoldTimer.start(step, now - 17_000).advance(now))
         return if (name == "edited" && step != null) base.copy(editor = Editor.open(step).edit(Field.Weight, 65.0)) else base
     }
 
@@ -102,6 +104,12 @@ object Samples {
         if (name == "unsupported") add("p1", "plank", "Plank", 1, 1, false, load = "none", style = "time", target = "45 s each side", supported = false, rec = null)
         if (name == "perside") add("l1", "lunge", "Bulgarian Split Squat", 1, 3, false, load = "dumbbell", style = "repsPerSide", target = "8 per side", rec = 16.0)
         if (name == "band") add("f1", "facepull", "Face Pull", 1, 3, false, load = "band", target = "12-15", band = "Light", rec = null)
+        if (name in setOf("plank", "hold")) add("p1", "plank", "Side Plank", 1, 3, false, load = "bodyweight", style = "timePerSide", target = "30-45 s", rec = null)
+        if (name == "carry") add("p1", "carry", "Suitcase Carry", 1, 3, false, load = "dumbbell", style = "timePerSide", target = "30-45 s", rec = 20.0)
+        if (name == "rir") add("p1", "press", "Incline Dumbbell Press", 2, 4, false, load = "dumbbell", rec = 62.5)
+        if (list.length() > 0 && name in setOf("plank", "hold", "carry", "rir")) list.getJSONObject(0)
+            .put("hint", JSONObject().put("effort", "rir").put("reps", 9))
+            .apply { if (name != "rir") put("timed", JSONObject().put("low", 30).put("high", 45)) }
         for (i in 1..3) add("s$i", "squat", "Squat", i, 3, true, weight = 100.0, reps = 5.0, target = "5", rec = 100.0)
         add("b1", "bench", "Bench Press", 1, 4, true, weight = 62.5, reps = 8.0, slot = "A1", rec = 62.5)
         for (i in 2..4) add("b$i", "bench", "Bench Press", i, 4, allDone, weight = if (allDone) 62.5 else null, reps = if (allDone) 8.0 else null,

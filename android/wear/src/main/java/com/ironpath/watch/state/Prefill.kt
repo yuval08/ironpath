@@ -7,20 +7,27 @@ object Prefill {
     /** First integer of a target such as "8-12" or "8 per side"; null when there is none. */
     fun targetReps(target: String): Double? = leadingInt.find(target)?.value?.toDoubleOrNull()
 
-    /** Latest completed set of the same prescription that precedes [step] in snapshot order. */
-    private fun previous(step: Step, steps: List<Step>): Step? =
-        steps.takeWhile { it.setId != step.setId }.lastOrNull { it.prescriptionId == step.prescriptionId && it.completed }
+    /** Latest completed set of the same prescription and kind (ramp or working) that precedes [step] in snapshot order. */
+    private fun previous(step: Step, steps: List<Step>): Step? = steps.takeWhile { it.setId != step.setId }
+        .lastOrNull { it.prescriptionId == step.prescriptionId && it.isWarmUp == step.isWarmUp && it.completed }
 
+    /**
+     * What the set shows until the user changes it: its own value, then its own plan (ramp), then the same set last
+     * time, and only then what was just lifted. A set never inherits the load of a set of another kind.
+     */
     fun value(field: Field, step: Step, steps: List<Step>): Double? {
         step.actual[field]?.let { return it }
-        val previous = previous(step, steps)
+        val hint = step.hint?.get(field)
+        val previous = previous(step, steps)?.actual?.get(field)
         return when (field) {
-            Field.Weight -> previous?.actual?.weight ?: step.ramp?.weight ?: step.recommendedWeight
-            Field.DurationLeft, Field.DurationRight -> step.timed?.low?.toDouble() ?: previous?.actual?.get(field)
+            Field.Weight -> step.ramp?.weight ?: hint ?: previous ?: step.recommendedWeight
+            Field.Duration, Field.DurationLeft, Field.DurationRight -> hint ?: step.timed?.low?.toDouble() ?: previous
             Field.DropReps -> step.drop?.repsLow?.toDouble()
             Field.DropWeight -> dropWeight(step)
-            Field.Reps -> step.ramp?.reps?.toDouble() ?: targetReps(step.target) ?: previous?.actual?.get(field)
-            else -> targetReps(step.target) ?: previous?.actual?.get(field)
+            // Effort is only ever what the user reports.
+            Field.Rir -> null
+            Field.Reps, Field.RepsLeft, Field.RepsRight ->
+                step.ramp?.reps?.toDouble() ?: hint ?: targetReps(step.target) ?: previous
         }
     }
 

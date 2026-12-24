@@ -74,7 +74,8 @@ data class WalkSession(
 
     fun toJson(): JSONObject = JSONObject().put("sessionId", sessionId).put("setId", setId).put("name", name)
         .put("plan", JSONObject().put("warmUpSeconds", plan.warmUpSeconds).put("cycles", plan.cycles)
-            .put("work", segment(plan.work)).put("recover", segment(plan.recover)).put("coolDownSeconds", plan.coolDownSeconds))
+            .put("work", segment(plan.work)).put("recover", segment(plan.recover)).put("coolDownSeconds", plan.coolDownSeconds)
+            .put("slowFirst", plan.slowFirst))
         .put("startedElapsed", startedElapsed).put("startedWall", startedWall).put("boot", boot)
         .put("pausedAtElapsed", pausedAtElapsed ?: JSONObject.NULL).put("pausedMs", pausedMs)
         .put("hr", JSONObject().put("samples", heartRate.samples).put("sum", heartRate.sum)
@@ -96,7 +97,8 @@ data class WalkSession(
             val hr = json.optJSONObject("hr") ?: JSONObject()
             WalkSession(
                 sessionId = json.getString("sessionId"), setId = json.getString("setId"), name = json.optString("name"),
-                plan = IntervalPlan(p.getInt("warmUpSeconds"), p.getInt("cycles"), seg("work"), seg("recover"), p.getInt("coolDownSeconds")),
+                plan = IntervalPlan(p.getInt("warmUpSeconds"), p.getInt("cycles"), seg("work"), seg("recover"), p.getInt("coolDownSeconds"),
+                    p.optBoolean("slowFirst")),
                 startedElapsed = json.getLong("startedElapsed"), startedWall = json.getLong("startedWall"), boot = json.getInt("boot"),
                 pausedAtElapsed = if (json.isNull("pausedAtElapsed")) null else json.getLong("pausedAtElapsed"),
                 pausedMs = json.optLong("pausedMs"),

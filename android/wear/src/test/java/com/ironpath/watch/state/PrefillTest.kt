@@ -18,6 +18,26 @@ class PrefillTest {
         assertEquals(62.5, values[Field.Weight]) // previous completed set beats recommendedWeight
     }
 
+    @Test fun aRampSetNeverLendsItsWeightToTheNextSet() {
+        val ramp1 = step("r1", completed = true, warmUp = true, reps = 12.0, weight = 25.0)
+        val ramp2 = step("r2", warmUp = true).copy(ramp = RampPlan(6, 65.0, null, 40.0))
+        val work1 = step("b1")
+        val steps = listOf(ramp1, ramp2, work1)
+        assertEquals(40.0, Prefill.value(Field.Weight, ramp2, steps))
+        assertEquals(6.0, Prefill.value(Field.Reps, ramp2, steps))
+        assertEquals(60.0, Prefill.value(Field.Weight, work1, steps)) // recommended, not the ramp's 25
+    }
+
+    @Test fun theSameSetLastTimeBeatsTheSetJustDone() {
+        val previous = step("b1", completed = true, reps = 9.0, weight = 62.5)
+        val current = step("b2").copy(hint = SetValues(reps = 7.0, weight = 67.5), rirEffort = true)
+        assertEquals(mapOf(Field.Reps to 7.0, Field.Weight to 67.5, Field.Rir to null), Prefill.values(current, listOf(previous, current)))
+    }
+
+    @Test fun rirIsNotOfferedOnRampSets() {
+        assertEquals(listOf(Field.Reps, Field.Weight), step("r1", warmUp = true).copy(rirEffort = true).fields)
+    }
+
     @Test fun repsFallBackToPreviousSetWhenTargetHasNoNumber() {
         val previous = step("b1", completed = true, reps = 9.0, target = "AMRAP")
         val current = step("b2", target = "AMRAP")

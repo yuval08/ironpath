@@ -33,7 +33,9 @@ public final class WorkStore implements AutoCloseable {
     public static final int PROTOCOL_EXT = 3;
     /** Shared interval-walk clock: walk ops (watch → phone) and {@code intervals.clock} in snapshots. */
     public static final int PROTOCOL_WALK = 4;
-    static final String[] STEP_EXTENSIONS = {"ramp", "drop", "timed", "intervals"};
+    /** Per-set hints, `time` holds and slow-first walks. */
+    public static final int PROTOCOL_PLAN = 5;
+    static final String[] STEP_EXTENSIONS = {"ramp", "drop", "timed", "intervals", "hint"};
     private final Context context;
     private final Helper helper;
     /** Tests pin the clock; production reads the device clocks. */
@@ -699,8 +701,13 @@ public final class WorkStore implements AutoCloseable {
     }
     /** The snapshot as {@code hello} can accept it: protocol-3 extensions stripped unless the hello lists 3. */
     static WorkProtocol snapshotFor(WorkProtocol packet, JSONObject hello) throws Exception {
-        if (packet.version != 2 || (hello != null && walkHello(hello))) return packet;
-        JSONObject plain = hello != null && extHello(hello) ? stripWalkClock(packet.body) : downgradeSnapshot(packet.body);
+        if (packet.version != 2 || (hello != null && planHello(hello))) return packet;
+        JSONObject plain;
+        if (hello == null || !extHello(hello)) plain = downgradeSnapshot(packet.body);
+        else {
+            plain = stripPlan(packet.body);
+            if (!walkHello(hello)) plain = stripWalkClock(plain);
+        }
         return plain == packet.body ? packet : new WorkProtocol(2, packet.id, "snapshot", plain);
     }
     public void publish(String peer, WorkProtocol packet) throws Exception {
@@ -1003,6 +1010,8 @@ public final class WorkStore implements AutoCloseable {
     public static boolean extHello(JSONObject hello) { return listsProtocol(hello, PROTOCOL_EXT); }
     /** The peer's hello lists protocol 4: it shares the interval-walk clock (walk ops, intervals.clock). */
     public static boolean walkHello(JSONObject hello) { return listsProtocol(hello, PROTOCOL_WALK); }
+    /** The peer's hello lists protocol 5: per-set hints, `time` holds and slow-first walks. */
+    public static boolean planHello(JSONObject hello) { return listsProtocol(hello, PROTOCOL_PLAN); }
     private static boolean listsProtocol(JSONObject hello, int protocol) {
         if (!sharedHello(hello)) return false;
         JSONArray protocols = hello.optJSONArray("protocols");
@@ -1018,6 +1027,26 @@ public final class WorkStore implements AutoCloseable {
         for (int i = 0; i < steps.length(); i++) {
             JSONObject intervals = steps.getJSONObject(i).optJSONObject("intervals");
             if (intervals != null && intervals.has("clock")) { intervals.remove("clock"); changed = true; }
+        }
+        return changed ? copy : body;
+    }
+    /**
+     * A v2 snapshot as a protocol 3/4 watch accepts it: no hints, `time` holds logged on the phone, and so are
+     * slow-first walks, which that watch would run fast first. Same object when nothing had to change.
+     */
+    static JSONObject stripPlan(JSONObject body) throws Exception {
+        if (body.optInt("protocolVersion") != 2) return body;
+        JSONObject copy = new JSONObject(body.toString());
+        JSONArray steps = copy.getJSONArray("steps");
+        boolean changed = false;
+        for (int i = 0; i < steps.length(); i++) {
+            JSONObject step = steps.getJSONObject(i), intervals = step.optJSONObject("intervals");
+            if (step.remove("hint") != null) changed = true;
+            if (intervals != null && intervals.has("slowFirst")) {
+                if (intervals.optBoolean("slowFirst")) step.put("supported", false);
+                intervals.remove("slowFirst"); changed = true;
+            }
+            if ("time".equals(step.optString("entryStyle")) && step.optBoolean("supported")) { step.put("supported", false); changed = true; }
         }
         return changed ? copy : body;
     }
@@ -1351,10 +1380,10 @@ public final class WorkStore implements AutoCloseable {
             .put("lastSequence", snapshot == null ? 0 : lastSequence(db, snapshot))
             .put("diagnosticsLastSeq", Diagnostics.lastSeq(context)).put("measuredAtWall", Math.max(0, now().wall));
     }
-    /** This device's hello (protocols [1,2,3,4]); version values come from the package manager. */
+    /** This device's hello (protocols [1,2,3,4,5]); version values come from the package manager. */
     public WorkProtocol hello(boolean watch, String versionName, long versionCode, boolean reply) throws Exception {
         return write(db -> new WorkProtocol(2, UUID.randomUUID().toString(), "hello", new JSONObject()
-            .put("role", watch ? "watch" : "phone").put("protocols", new JSONArray().put(1).put(2).put(PROTOCOL_EXT).put(PROTOCOL_WALK))
+            .put("role", watch ? "watch" : "phone").put("protocols", new JSONArray().put(1).put(2).put(PROTOCOL_EXT).put(PROTOCOL_WALK).put(PROTOCOL_PLAN))
             .put("versionName", versionName).put("versionCode", Math.max(1, versionCode))
             .put("installId", watch ? device(db) : installId(db)).put("reply", reply).put("features", new JSONArray(FEATURES))));
     }

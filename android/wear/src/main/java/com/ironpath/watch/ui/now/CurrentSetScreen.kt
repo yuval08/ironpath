@@ -45,6 +45,10 @@ data class CurrentSetActions(
     /** Protocol 3: log the pending drop segment (rest starts after it). */
     val onDrop: () -> Unit = {},
     val walk: WalkActions = WalkActions(),
+    /** Hold timer: start, the timer's main button (Stop / Start now), cancel. */
+    val onStartHold: () -> Unit = {},
+    val onTapHold: () -> Unit = {},
+    val onCancelHold: () -> Unit = {},
 )
 
 /** S2: the logging screen. One tap on Done set logs the pre-filled values. */
@@ -58,6 +62,7 @@ fun CurrentSetScreen(state: WatchUiState, actions: CurrentSetActions) {
         !step.supported -> Unsupported(step, state, actions)
         step.dropPending -> DropSet(step, state, actions)
         step.walk -> WalkStep(step, state, actions.walk)
+        state.hold != null -> HoldScreen(state.hold, step.slot, actions.onTapHold, actions.onCancelHold)
         else -> LogSet(step, state, actions)
     }
 }
@@ -67,13 +72,17 @@ private fun LogSet(step: Step, state: WatchUiState, actions: CurrentSetActions) 
     val prefill = Prefill.values(step, state.snapshot.steps)
     val editor = state.editor?.takeIf { it.setId == step.setId } ?: Editor.open(step)
     val values = editor.values(step, prefill)
-    val repsReady = step.fields.filter { it != Field.Weight }.all { values[it] != null }
+    val repsReady = step.measured.all { values[it] != null }
     val enabled = !state.busy && !step.review && repsReady && (!step.completed || editor.dirty(step, prefill))
+    // Seconds set by hand (or kept from a refused save) are logged as they are; otherwise time the hold.
+    val timeIt = step.hold && !step.completed && step.measured.none { it in editor.touched }
     FixedScreen(edgeButton = {
         // An open review blocks logging this set, so resolving it becomes the one primary action.
         if (step.review) EdgeButton(onClick = actions.onReview, buttonSize = primaryEdgeButtonSize(), colors = reviewColors()) {
             Icon(Icons.Filled.Warning, contentDescription = null, Modifier.size(ButtonDefaults.ExtraSmallIconSize))
             Text("Review")
+        } else if (timeIt) EdgeButton(onClick = actions.onStartHold, buttonSize = primaryEdgeButtonSize(), enabled = !state.busy) {
+            Text("Start hold")
         } else EdgeButton(onClick = actions.onDone, buttonSize = primaryEdgeButtonSize(), enabled = enabled) {
             Text(if (step.completed) "Update set" else "Done set")
         }
@@ -126,35 +135,34 @@ private fun DropSet(step: Step, state: WatchUiState, actions: CurrentSetActions)
     }
 }
 
+/** Reps or seconds, load, and optional RIR in one row, so all of them stay above the button on a 192 dp screen. */
 @Composable
 private fun Tiles(step: Step, values: Map<Field, Double?>, editor: Editor, onAdjust: (Field) -> Unit) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
-        val weighted = step.hasWeight || step.bandLabel != null
-        val repsModifier = if (weighted) Modifier.weight(1f) else Modifier.fillMaxWidth(0.8f)
-        if (step.timedSides) {
-            val text = "${Format.seconds(values[Field.DurationLeft])} / ${Format.seconds(values[Field.DurationRight])}"
-            ValueTile(text, "L / R hold", "Hold per side, $text. Double tap to change.", { onAdjust(Field.DurationLeft) },
-                Modifier.fillMaxWidth(0.8f), edited = Field.DurationLeft in editor.touched || Field.DurationRight in editor.touched,
-                stale = Field.DurationLeft in editor.stale || Field.DurationRight in editor.stale)
-            return@Row
-        }
-        if (step.perSide) {
-            val text = "${Format.number(values[Field.RepsLeft])} / ${Format.number(values[Field.RepsRight])}"
-            ValueTile(text, "L / R reps", "Reps per side, $text. Double tap to change.", { onAdjust(Field.RepsLeft) }, repsModifier,
-                edited = Field.RepsLeft in editor.touched || Field.RepsRight in editor.touched,
-                stale = Field.RepsLeft in editor.stale || Field.RepsRight in editor.stale)
-        } else {
-            val text = Format.number(values[Field.Reps])
-            ValueTile(text, "reps", "Reps, $text. Double tap to change.", { onAdjust(Field.Reps) }, repsModifier,
-                edited = Field.Reps in editor.touched, stale = Field.Reps in editor.stale)
-        }
+    val measured = step.measured
+    val sides = measured.size == 2
+    val weighted = step.hasWeight || step.bandLabel != null
+    val dense = weighted && step.showsRir
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (dense) 4.dp else 8.dp, Alignment.CenterHorizontally)) {
+        val text = measured.joinToString(if (step.showsRir) "/" else " / ") { Format.number(values[it]) }
+        val unit = (if (sides) "L/R " else "") + if (step.hold) "sec" else "reps"
+        val spoken = (if (step.hold) "Hold seconds" else "Reps") + if (sides) " per side" else ""
+        ValueTile(text, unit, "$spoken, $text. Double tap to change.", { onAdjust(measured.first()) },
+            if (weighted || step.showsRir) Modifier.weight(if (!sides) 1f else if (weighted) 1.3f else 1.6f) else Modifier.fillMaxWidth(0.8f),
+            edited = measured.any { it in editor.touched }, stale = measured.any { it in editor.stale }, dense = dense)
         if (step.hasWeight) {
-            val text = Format.number(values[Field.Weight])
-            ValueTile(text, step.unit, "Weight, $text ${unitName(step.unit)}. Double tap to change.", { onAdjust(Field.Weight) },
-                Modifier.weight(1f), edited = Field.Weight in editor.touched, stale = Field.Weight in editor.stale)
+            val load = Format.number(values[Field.Weight])
+            ValueTile(load, step.unit, "Weight, $load ${unitName(step.unit)}. Double tap to change.", { onAdjust(Field.Weight) },
+                Modifier.weight(1f), edited = Field.Weight in editor.touched, stale = Field.Weight in editor.stale, dense = dense)
         } else if (step.bandLabel != null) {
             // Bands are changed on the phone; the tile is read-only.
             ValueTile(step.bandLabel, "band", "Band, ${step.bandLabel}.", null, Modifier.weight(1f), textValue = true)
+        }
+        // Optional: "–" until the user sets it, and it never holds up Done set.
+        if (step.showsRir) {
+            val rir = Format.number(values[Field.Rir])
+            ValueTile(rir, "RIR", if (values[Field.Rir] == null) "Reps in reserve, not set. Double tap to set."
+                else "Reps in reserve, $rir. Double tap to change.", { onAdjust(Field.Rir) }, Modifier.weight(0.8f),
+                edited = Field.Rir in editor.touched, stale = Field.Rir in editor.stale, dense = dense)
         }
     }
 }

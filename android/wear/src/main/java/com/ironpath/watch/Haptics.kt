@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
+import com.ironpath.watch.state.HoldTimer
 
 /** Rest-end waveform (only `RestRuntime.deliver()` calls it, after a successful claim) and interval walk transitions. */
 object Haptics {
@@ -25,6 +26,13 @@ object Haptics {
         "recover" -> play(context, longArrayOf(0, 400, 200, 400), intArrayOf(0, 255, 0, 255))
         null -> play(context, longArrayOf(0, 700, 200, 700, 200, 700), intArrayOf(0, 255, 0, 255, 0, 255))
         else -> play(context, longArrayOf(0, 600), intArrayOf(0, 255))
+    }
+
+    /** Hold timer: one buzz to start, a light tick at the bottom of the range, two long buzzes to stop. */
+    fun hold(context: Context, cue: HoldTimer.Cue): Boolean = when (cue) {
+        HoldTimer.Cue.Start -> play(context, longArrayOf(0, 350), intArrayOf(0, 255))
+        HoldTimer.Cue.Low -> play(context, longArrayOf(0, 120), intArrayOf(0, 180))
+        HoldTimer.Cue.End -> play(context, longArrayOf(0, 500, 150, 500), intArrayOf(0, 255, 0, 255))
     }
 
     private fun play(context: Context, timings: LongArray, amplitudes: IntArray): Boolean {

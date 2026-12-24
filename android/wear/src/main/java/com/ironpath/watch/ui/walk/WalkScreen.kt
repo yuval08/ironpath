@@ -60,7 +60,8 @@ private fun Start(step: Step, busy: Boolean, actions: WalkActions) {
         ExerciseTitle(step.name, null)
         Text("${plan.totalSeconds / 60} min · ${plan.cycles} × ${plan.work.label}", style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-        Text("${Format.seconds(plan.work.seconds.toDouble())} ${plan.work.label} · ${Format.seconds(plan.recover.seconds.toDouble())} ${plan.recover.label}",
+        val cycle = if (plan.slowFirst) listOf(plan.recover, plan.work) else listOf(plan.work, plan.recover)
+        Text(cycle.joinToString(" · ") { "${Format.seconds(it.seconds.toDouble())} ${it.label}" },
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
         Text("Buzzes at every change", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }

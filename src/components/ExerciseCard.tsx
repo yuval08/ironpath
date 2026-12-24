@@ -11,19 +11,23 @@ import {
 import { exerciseName, getExercise } from '@/data/exercises';
 import { painLevel } from '@/utils/stats';
 import { acceptSetHints, SetRow } from './SetRow';
-import type { EffortField } from './SetRow';
+import { asksAfterSet } from './SetLoggedSheet';
+import { HoldTimerSheet } from './HoldTimerSheet';
 import { ExerciseOptionsSheet, hasExerciseOptions } from './ExerciseOptionsSheet';
 import { HistoryLine } from './HistoryLine';
 import { ProgressionBanner } from './ProgressionBanner';
 import { BandPicker } from './BandPicker';
 import { IntervalWalkCard, isIntervalWalk } from './IntervalWalkCard';
 import { setHint } from '@/utils/doubleProgression';
+import { withHeldSeconds } from '@/utils/holdTimer';
+import { primeAlertAudio } from '@/hooks/useTimers';
 import {
   completeDrop,
   dropApplies,
   dropLine,
   dropRepsLabel,
   dropWeight,
+  effortFor,
   hasPendingDrop,
   newDrops,
   rampBaseWeight,
@@ -79,6 +83,8 @@ interface Props {
    * is false when one is un-ticked again.
    */
   onSetToggled?: (completed: boolean) => void;
+  /** A working set was ticked here without its reps or effort typed: ask for them. */
+  onSetLogged?: (setId: string) => void;
   /**
    * Rest to start once a working segment is finished. A superset supplies its own
    * (group rest after the round, none mid-round); straight exercises use the
@@ -107,13 +113,6 @@ function dropAsSet(parent: SetResult, drop: DropResult): SetResult {
   };
 }
 
-/** Hypertrophy work is prescribed in RIR; the resilience block still logs RPE. */
-function effortFor(prescription: ExercisePrescription): EffortField {
-  const { progressionType, targetRirLow, targetRirHigh } = prescription;
-  if (progressionType === 'double' || progressionType === 'bandAssist') return 'rir';
-  return targetRirLow != null || targetRirHigh != null ? 'rir' : 'rpe';
-}
-
 export function ExerciseCard({
   prescription,
   result,
@@ -132,9 +131,12 @@ export function ExerciseCard({
   straightRestSeconds = null,
   nextHint = null,
   onSetToggled,
+  onSetLogged,
   restAfter,
 }: Props) {
   const [optionsOpen, setOptionsOpen] = useState(false);
+  /** Index in `result.sets` of the hold being timed. */
+  const [timing, setTiming] = useState<number | null>(null);
   const activeId = result.substitutionExerciseId ?? result.exerciseId;
   const def = getExercise(activeId);
   const painFlag = painLevel(result.painDuring) === 'red';
@@ -204,7 +206,7 @@ export function ExerciseCard({
       : set;
 
   /** The working segment is over: walk the superset and start the rest it earns. */
-  const segmentDone = (next: ExerciseResult, workingIndex: number) => {
+  const segmentDone = (next: ExerciseResult, workingIndex: number, typed: SetResult) => {
     onSetToggled?.(true);
     // `restSeconds === 0` is the program's way of saying "go straight to the next
     // slot"; the superset hint takes the place of the timer there.
@@ -214,14 +216,17 @@ export function ExerciseCard({
         ? straightRestSeconds
         : prescription.restSeconds;
     if (seconds > 0) onRest(seconds);
+    if (typed.id && asksAfterSet(prescription, loadType, typed)) onSetLogged?.(typed.id);
   };
 
-  const toggleSet = (index: number) => {
+  /** `held` carries the seconds the hold timer measured, per side. */
+  const toggleSet = (index: number, held?: number[]) => {
     const current = result.sets[index];
     if (!current) return;
     const completed = !current.completed;
     const workingIndex = working.indexOf(current);
     let updated = completed ? completeSet(current) : { ...current, completed: false };
+    if (completed && held) updated = withHeldSeconds(updated, held);
     if (completed && !current.isWarmUp) updated = attachDrop(updated, workingIndex);
     const sets = result.sets.map((s, i) => (i === index ? updated : s));
     const next = withSets(sets);
@@ -240,7 +245,7 @@ export function ExerciseCard({
     }
     // A drop follows with no rest at all: the drop row is the next thing to do.
     if (hasPendingDrop(updated)) return;
-    segmentDone(next, workingIndex);
+    segmentDone(next, workingIndex, held ? withHeldSeconds(current, held) : current);
   };
 
   const updateDrops = (index: number, drops: DropResult[], finishedNow: boolean) => {
@@ -252,9 +257,15 @@ export function ExerciseCard({
     const before = segmentFinished(parent);
     const after = segmentFinished(sets[index]!);
     if (!finishedNow || before === after) return;
-    if (after) segmentDone(next, working.indexOf(parent));
+    if (after) segmentDone(next, working.indexOf(parent), { ...parent, drops });
     else onSetToggled?.(false);
   };
+
+  const timedStyle =
+    prescription.entryStyle === 'time' || prescription.entryStyle === 'timePerSide';
+  const nextOpen = working.findIndex((s) => !s.completed);
+  // The set can be logged on the watch while its timer runs here.
+  const timedSet = timing != null ? result.sets[timing] : undefined;
 
   const markComplete = () => {
     // Only the working sets — a skipped ramp set must not read as "done".
@@ -359,6 +370,20 @@ export function ExerciseCard({
         </div>
       )}
 
+      {timing != null && timedSet && !timedSet.completed && (
+        <HoldTimerSheet
+          key={timing}
+          title={exerciseName(activeId)}
+          target={{ low: prescription.durationSecondsLow, high: prescription.durationSecondsHigh }}
+          sides={prescription.entryStyle === 'timePerSide' ? 2 : 1}
+          onDone={(held) => {
+            setTiming(null);
+            toggleSet(timing, held);
+          }}
+          onClose={() => setTiming(null)}
+        />
+      )}
+
       {expanded && !isIntervalWalk(prescription) && (
         <div className="exercise-body">
           <HistoryLine
@@ -457,6 +482,18 @@ export function ExerciseCard({
                 onChange={(next) => updateSet(result.sets.indexOf(set), next)}
                 onToggle={() => toggleSet(result.sets.indexOf(set))}
               />
+              {timedStyle && i === nextOpen && (
+                <button
+                  className="btn small primary hold-start"
+                  onClick={() => {
+                    primeAlertAudio();
+                    setTiming(result.sets.indexOf(set));
+                  }}
+                >
+                  <Timer size={14} /> Time set {i + 1}
+                  {prescription.entryStyle === 'timePerSide' ? ' · both sides' : ''}
+                </button>
+              )}
               {dropSet && dropApplies(prescription, i) && (
                 <DropRows
                   set={set}

@@ -370,3 +370,97 @@
 .drop-block.pending .drop-label {
   color: var(--accent);
 }
+
+/* After a set: reps and effort; and the hold timer */
+.set-logged {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.stepper-row {
+  display: flex;
+  gap: 12px;
+}
+
+.stepper {
+  flex: 1;
+  min-width: 0;
+}
+
+.stepper-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.stepper-controls input {
+  flex: 1;
+  min-width: 0;
+  min-height: 48px;
+  padding: 4px;
+  text-align: center;
+  font-size: 1.4rem;
+  font-weight: 800;
+}
+
+.stepper-controls .btn,
+.effort-choices .btn {
+  min-height: 48px;
+}
+
+.stepper-controls .btn {
+  min-width: 44px;
+  padding: 0;
+}
+
+.effort-choices {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.effort-choices .btn {
+  min-width: 0;
+  padding: 0;
+  font-size: 1.05rem;
+}
+
+.set-logged-drop {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.hold-start {
+  margin: 0 0 8px;
+}
+
+.hold-timer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+}
+
+.hold-heading {
+  font-size: 1.2rem;
+}
+
+.hold-clock {
+  font-size: 5rem;
+  line-height: 1;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-dim);
+}
+
+.hold-timer.holding .hold-clock,
+.hold-timer.holding .hold-heading {
+  color: var(--accent);
+}

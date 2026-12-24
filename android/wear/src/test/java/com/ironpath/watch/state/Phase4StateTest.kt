@@ -32,7 +32,7 @@ class Phase4StateTest {
                 .put("dropReps", JSONObject.NULL).put("dropWeight", JSONObject.NULL))
         val ramp = base("ramp").put("isWarmUp", true).put("ramp", JSONObject().put("reps", 12).put("percent", 40)
             .put("note", JSONObject.NULL).put("weight", 40)).put("actual", JSONObject().put("completed", false))
-        val plank = base("plank", "timePerSide").put("timed", JSONObject().put("low", 30).put("high", 45))
+        val plank = base("plank", "timePerSide").put("loadType", "bodyweight").put("timed", JSONObject().put("low", 30).put("high", 45))
             .put("actual", JSONObject().put("completed", false).put("durationLeft", 35).put("durationRight", JSONObject.NULL))
         val walk = base("walk", "intervals").put("intervals", JSONObject().put("warmUpSeconds", 300).put("cycles", 5)
             .put("work", JSONObject().put("seconds", 180).put("label", "Fast").put("rpeLow", 7).put("rpeHigh", 8))
@@ -65,8 +65,12 @@ class Phase4StateTest {
         val ramp = step("r", warmUp = true, load = "machine", unit = "lb").copy(ramp = RampPlan(12, 40.0, null, 40.0))
         assertEquals(12.0, Prefill.value(Field.Reps, ramp, listOf(ramp)))
         assertEquals(40.0, Prefill.value(Field.Weight, ramp, listOf(ramp)))
-        val hold = step("h", style = "timePerSide").copy(timed = TimedPlan(30, 45))
+        val hold = step("h", style = "timePerSide", load = "bodyweight").copy(timed = TimedPlan(30, 45))
         assertEquals(mapOf(Field.DurationLeft to 30.0, Field.DurationRight to 30.0), Prefill.values(hold, listOf(hold)))
+        // A loaded carry logs its weight next to the two sides, as on the phone.
+        val carry = hold.copy(loadType = "dumbbell")
+        assertEquals(listOf(Field.DurationLeft, Field.DurationRight, Field.Weight), carry.fields)
+        assertEquals(60.0, Prefill.value(Field.Weight, carry, listOf(carry)))
         val logged = step("d", completed = true, weight = 102.5, load = "machine", unit = "kg")
             .copy(drop = DropPlan(1, 25.0, 8, 12, 1.0, 75.0))
         // 102.5 × 0.75 = 76.875 → nearest 2.5 kg machine step.
@@ -114,6 +118,25 @@ class Phase4StateTest {
         assertNull(IntervalTimeline.nextBoundary(plan, 2_400_000))
         val noWarmUp = plan.copy(warmUpSeconds = 0, coolDownSeconds = 0)
         assertEquals(IntervalPlan.Kind.Work, IntervalTimeline.position(noWarmUp, 0).piece?.kind)
+    }
+
+    @Test fun slowFirstWalksStartSlowAndSurviveARestart() {
+        val slow = plan.copy(warmUpSeconds = 0, slowFirst = true)
+        assertEquals(listOf("Recovery 1 of 5", "Fast 1 of 5", "Recovery 2 of 5"), slow.pieces.take(3).map { it.title(5) })
+        assertEquals(35 * 60, slow.totalSeconds)
+        val walk = WalkSession("s", "walk", "Walk", slow, startedElapsed = 1, startedWall = 2, boot = 3)
+        assertEquals(walk, WalkSession.fromJson(walk.toJson()))
+    }
+
+    @Test fun parsesHintsEffortAndSlowFirst() {
+        val press = base("press").put("actual", JSONObject().put("completed", false).put("rir", 2))
+            .put("hint", JSONObject().put("weight", 67.5).put("reps", 7).put("repsLeft", JSONObject.NULL).put("effort", "rir"))
+        val step = SnapshotParser.parse(view(press)).steps.single()
+        assertEquals(SetValues(weight = 67.5, reps = 7.0), step.hint)
+        assertEquals(listOf(Field.Reps, Field.Weight, Field.Rir), step.fields)
+        assertEquals(2.0, Prefill.value(Field.Rir, step, listOf(step)))
+        val rpe = SnapshotParser.parse(view(press.put("hint", JSONObject().put("effort", "rpe")))).steps.single()
+        assertFalse(rpe.showsRir)
     }
 
     @Test fun heartRateStatsIgnoreImplausibleReadings() {

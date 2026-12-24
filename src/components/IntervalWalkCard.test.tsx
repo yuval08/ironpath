@@ -111,9 +111,9 @@ describe('IntervalWalkCard', () => {
   it('replaces the set rows for an intervals prescription', () => {
     mount();
     expect(host.querySelector('.set-row')).toBeNull();
-    expect(text('.interval-title')).toBe('Warm-up');
-    expect(text('.interval-clock')).toBe('5:00');
-    expect(text('.interval-meta')).toContain('Total left 40:00');
+    expect(text('.interval-title')).toBe('Slow 1 of 5');
+    expect(text('.interval-clock')).toBe('3:00');
+    expect(text('.interval-meta')).toContain('Total left 35:00');
     expect(text('.interval-meta')).toContain('Next: Fast 1 of 5 (3:00)');
     expect(host.textContent).toMatch(/never\s+run/);
   });
@@ -124,11 +124,11 @@ describe('IntervalWalkCard', () => {
     expect(current.sets[0]!.intervalLog).toHaveLength(1);
     expect(alerts.schedule).toHaveBeenCalledTimes(1);
     const scheduled = alerts.schedule.mock.calls[0]![0] as { at: number; title: string }[];
-    expect(scheduled).toHaveLength(12);
-    expect(scheduled[0]).toMatchObject({ at: T0 + min(5), title: 'Fast 1 of 5' });
-    expect(scheduled[11]).toMatchObject({ at: T0 + min(40), title: 'Interval walk complete' });
+    expect(scheduled).toHaveLength(11);
+    expect(scheduled[0]).toMatchObject({ at: T0 + min(3), title: 'Fast 1 of 5' });
+    expect(scheduled[10]).toMatchObject({ at: T0 + min(35), title: 'Interval walk complete' });
 
-    advance(min(4) + 30_000);
+    advance(min(2) + 30_000);
     expect(text('.interval-clock')).toBe('0:30');
     expect(vibrate).not.toHaveBeenCalled();
 
@@ -137,10 +137,10 @@ describe('IntervalWalkCard', () => {
     expect(text('.interval-detail')).toBe('Fast walk · RPE 6–7');
     expect(vibrate).toHaveBeenCalledTimes(1);
     // The transition persists a per-segment log.
-    expect(current.sets[0]!.intervalLog!.map((e) => e.segment)).toEqual(['warmUp', 'work']);
+    expect(current.sets[0]!.intervalLog!.map((e) => e.segment)).toEqual(['recover', 'work']);
 
     advance(min(3));
-    expect(text('.interval-title')).toBe('Recovery 1 of 5');
+    expect(text('.interval-title')).toBe('Slow 2 of 5');
     expect(vibrate).toHaveBeenCalledTimes(2);
   });
 
@@ -152,32 +152,32 @@ describe('IntervalWalkCard', () => {
     expect(alerts.cancel).toHaveBeenCalledTimes(1);
     expect(host.textContent).toContain('Paused');
     advance(min(10));
-    expect(text('.interval-clock')).toBe('3:00');
+    expect(text('.interval-clock')).toBe('1:00');
     expect(vibrate).not.toHaveBeenCalled();
     click('Resume');
     expect(alerts.schedule).toHaveBeenCalledTimes(2);
     const scheduled = alerts.schedule.mock.calls[1]![0] as { at: number }[];
-    expect(scheduled[0]!.at).toBe(T0 + min(12) + min(3));
-    advance(min(3));
+    expect(scheduled[0]!.at).toBe(T0 + min(12) + min(1));
+    advance(min(1));
     expect(text('.interval-title')).toBe('Fast 1 of 5');
   });
 
   it('survives a reload from the persisted log, rescheduling without a stale alert', () => {
-    vi.setSystemTime(T0 + min(13));
+    vi.setSystemTime(T0 + min(11));
     mount({ intervalLog: startIntervals(walk.intervals!, T0) });
     expect(text('.interval-title')).toBe('Fast 2 of 5');
     expect(text('.interval-clock')).toBe('1:00');
     expect(vibrate).not.toHaveBeenCalled();
     expect(alerts.schedule).toHaveBeenCalledTimes(1);
-    expect((alerts.schedule.mock.calls[0]![0] as unknown[]).length).toBe(9);
+    expect((alerts.schedule.mock.calls[0]![0] as unknown[]).length).toBe(8);
   });
 
   it('opens the log at the end, prefilled with watch heart rate, and completes the walk', () => {
     mount({ avgHeartRate: 128, maxHeartRate: 151 });
     click('Start walk');
-    for (let m = 0; m < 41; m += 1) advance(min(1));
-    // One cue per transition: 11 segment changes plus the finish.
-    expect(vibrate).toHaveBeenCalledTimes(12);
+    for (let m = 0; m < 36; m += 1) advance(min(1));
+    // One cue per transition: 10 segment changes plus the finish.
+    expect(vibrate).toHaveBeenCalledTimes(11);
     expect(host.querySelector('.interval-form')).not.toBeNull();
     expect(host.textContent).toContain('Heart rate came from your watch');
     const value = (label: string) =>
@@ -186,10 +186,10 @@ describe('IntervalWalkCard', () => {
         .querySelector('input')!.value;
     expect(value('Avg HR')).toBe('128');
     expect(value('Max HR')).toBe('151');
-    expect(value('Minutes walked')).toBe('40');
+    expect(value('Minutes walked')).toBe('35');
 
     type('Fast speed', '6.5');
-    type('Recovery speed', '4.8');
+    type('Slow speed', '4.8');
     type('Incline', '2');
     type('Distance', '3.45');
     click('Complete walk');
@@ -203,9 +203,9 @@ describe('IntervalWalkCard', () => {
       distanceMeters: 3450,
       avgHeartRate: 128,
       maxHeartRate: 151,
-      durationSeconds: 2400,
+      durationSeconds: 2100,
     });
-    expect(set.intervalLog).toHaveLength(12);
+    expect(set.intervalLog).toHaveLength(11);
     expect(set.intervalLog!.every((e) => e.endedAt != null)).toBe(true);
     expect(current.completed).toBe(true);
     expect(finished).toHaveBeenCalledWith(true);
@@ -215,7 +215,7 @@ describe('IntervalWalkCard', () => {
   it('buzzes once, not per missed segment, when a suspended page wakes up', () => {
     mount();
     click('Start walk');
-    advance(min(13));
+    advance(min(11));
     expect(text('.interval-title')).toBe('Fast 2 of 5');
     expect(vibrate).toHaveBeenCalledTimes(1);
   });

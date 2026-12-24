@@ -76,6 +76,13 @@ async function expand(cardLocator: Locator, name: RegExp) {
   await expect(head).toHaveAttribute('aria-expanded', 'true');
 }
 
+/** Ticking a set opens the reps and RIR sheet above everything else. */
+async function closeSetSheet(page: Page) {
+  const sheet = page.locator('.set-logged');
+  await sheet.getByRole('button', { name: 'Done' }).click();
+  await expect(sheet).toBeHidden();
+}
+
 async function skipRest(page: Page) {
   await page.getByRole('button', { name: 'Skip rest' }).click();
   await expect(page.locator('.rest-overlay')).toBeHidden();
@@ -117,6 +124,7 @@ test.describe('Phase 4 — core specialization', () => {
     for (const round of [1, 2]) {
       await a1.getByLabel(new RegExp(`^Set ${round} of 3 lb`)).fill('100');
       await a1.getByRole('button', { name: `Mark set ${round} of 3 complete` }).click();
+      await closeSetSheet(page);
       // A1 -> A2 is a transition, never a rest timer.
       await expect(overlay).toBeHidden();
       await expect(a2.getByRole('button', { name: /Lying Leg Curl/ }).first()).toHaveAttribute(
@@ -125,6 +133,7 @@ test.describe('Phase 4 — core specialization', () => {
       );
       await a2.getByLabel(new RegExp(`^Set ${round} of 2 lb`)).fill('60');
       await a2.getByRole('button', { name: `Mark set ${round} of 2 complete` }).click();
+      await closeSetSheet(page);
       // The group rest belongs to the end of the round.
       await expect(overlay).toBeVisible();
       await skipRest(page);
@@ -142,6 +151,12 @@ test.describe('Phase 4 — core specialization', () => {
     await expect(a1.getByLabel(/^Set 3 drop lb/)).toHaveValue('75');
     await a1.getByLabel(/^Set 3 drop Reps/).fill('10');
     await a1.getByRole('button', { name: 'Mark set 3 drop complete' }).click();
+    // The set and its drop share one sheet, with the rest already counting down.
+    const logged = page.locator('.set-logged');
+    await expect(logged.getByRole('timer')).toHaveText(/Rest/);
+    await logged.getByRole('button', { name: 'RIR 1', exact: true }).click();
+    await logged.getByRole('button', { name: 'Drop RIR 0' }).click();
+    await closeSetSheet(page);
     // Rest starts only once the drop is done.
     await expect(overlay).toBeVisible();
     await skipRest(page);
@@ -167,6 +182,43 @@ test.describe('Phase 4 — core specialization', () => {
     expect(working[0]!.drops).toBeUndefined();
   });
 
+  test('Friday side plank is timed per side, then asks for RIR', async ({ page }) => {
+    await page.clock.install();
+    await freshApp(page);
+    await createCorePlan(page);
+    await startDay(page, 1, /^Friday — Full Body C/);
+
+    const plank = card(page, 'Side Plank');
+    await expand(plank, /Side Plank/);
+    await plank.getByRole('button', { name: /Time set 1/ }).click();
+    const timer = page.locator('.hold-timer');
+    await expect(timer).toContainText('Get ready · Left');
+    await page.clock.fastForward('00:06');
+    await expect(timer).toContainText('Stop');
+    await page.clock.fastForward('00:46');
+    await expect(timer).toContainText('Switch sides · Right next');
+    await timer.getByRole('button', { name: 'Start now' }).click();
+    await page.clock.fastForward('00:46');
+
+    const logged = page.locator('.set-logged');
+    await expect(logged.getByRole('timer')).toHaveText(/Rest/);
+    await expect(logged.getByLabel('Left s', { exact: true }).last()).toHaveValue('45');
+    await logged.getByRole('button', { name: 'RIR 2', exact: true }).click();
+    await closeSetSheet(page);
+    await skipRest(page);
+
+    const sessions = await readRows<{
+      results: { exerciseId: string; sets: Record<string, unknown>[] }[];
+    }>(page, 'sessions');
+    const result = sessions[0]!.results.find((r) => r.exerciseId === 'side-plank')!;
+    expect(result.sets[0]).toMatchObject({
+      completed: true,
+      durationLeft: 45,
+      durationRight: 45,
+      rir: 2,
+    });
+  });
+
   test('Tuesday interval walk auto-advances on a fake clock and logs the walk', async ({
     page,
   }) => {
@@ -179,30 +231,30 @@ test.describe('Phase 4 — core specialization', () => {
     await expand(walk, /Japanese Interval Walking/);
     const title = walk.locator('.interval-title');
     await walk.getByRole('button', { name: 'Start walk' }).click();
-    await expect(title).toHaveText('Warm-up');
-    await expect(walk.getByRole('timer')).toHaveText(/^(5:00|4:5\d)$/);
+    await expect(title).toHaveText('Slow 1 of 5');
+    await expect(walk.getByRole('timer')).toHaveText(/^(3:00|2:5\d)$/);
 
-    await page.clock.fastForward('05:01');
+    await page.clock.fastForward('03:01');
     await expect(title).toHaveText('Fast 1 of 5');
     await page.clock.fastForward('03:00');
-    await expect(title).toHaveText('Recovery 1 of 5');
+    await expect(title).toHaveText('Slow 2 of 5');
 
     // Pause excludes time; resume carries on from the same segment.
     await walk.getByRole('button', { name: 'Pause' }).click();
     await expect(walk.getByText('Paused')).toBeVisible();
     await page.clock.fastForward('10:00');
-    await expect(title).toHaveText('Recovery 1 of 5');
+    await expect(title).toHaveText('Slow 2 of 5');
     await walk.getByRole('button', { name: 'Resume' }).click();
 
-    await page.clock.fastForward('27:00');
+    await page.clock.fastForward('24:00');
     await expect(title).toHaveText('Cool-down');
     await page.clock.fastForward('05:00');
 
-    // At 40:00 the log form opens on its own.
+    // At 35:00 the log form opens on its own.
     const form = walk.locator('form.interval-form');
     await expect(form).toBeVisible();
     await form.getByLabel(/Fast speed/).fill('4.2');
-    await form.getByLabel(/Recovery speed/).fill('3');
+    await form.getByLabel(/Slow speed/).fill('3');
     await form.getByLabel('Incline %').fill('2');
     await form.getByLabel(/Distance/).fill('2.1');
     await form.getByLabel('Avg HR (bpm)').fill('118');

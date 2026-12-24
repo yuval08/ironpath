@@ -52,7 +52,7 @@ public class WalkClockTest {
     }
 
     @Test public void helloListsProtocolFour() throws Exception {
-        assertEquals("[1,2,3,4]", watch.hello(true, "0.7.1", 9, false).body.getJSONArray("protocols").toString());
+        assertEquals("[1,2,3,4,5]", watch.hello(true, "0.7.1", 9, false).body.getJSONArray("protocols").toString());
         assertTrue(WorkStore.walkHello(hello("phone", 3, 4).body));
         assertFalse(WorkStore.walkHello(hello("phone", 3).body));
     }

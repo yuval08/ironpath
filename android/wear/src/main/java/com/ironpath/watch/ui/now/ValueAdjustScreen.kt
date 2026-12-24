@@ -131,6 +131,8 @@ private class PickerColumn(val field: Field, val options: List<Double>, val stat
         Field.Reps -> "Reps, ${Format.number(value)}"
         Field.DurationLeft -> "Left side, ${Format.number(value)} seconds"
         Field.DurationRight -> "Right side, ${Format.number(value)} seconds"
+        Field.Duration -> "Hold, ${Format.number(value)} seconds"
+        Field.Rir -> "Reps in reserve, ${Format.number(value)}"
         Field.DropReps -> "Drop reps, ${Format.number(value)}"
         Field.DropWeight -> "Drop weight, ${Format.number(value)} ${unitName(step.unit)}"
     }
@@ -148,6 +150,8 @@ private fun title(step: Step, field: Field) = when (field) {
     Field.RepsLeft, Field.RepsRight -> "Reps · L / R"
     Field.Reps -> "Reps"
     Field.DurationLeft, Field.DurationRight -> "Hold · L / R"
+    Field.Duration -> "Hold"
+    Field.Rir -> "RIR · reps left"
     Field.DropReps -> "Drop reps"
     Field.DropWeight -> "Drop weight · ${step.unit}"
 }
@@ -155,7 +159,8 @@ private fun title(step: Step, field: Field) = when (field) {
 /** `‹ Target ›` fills the target's lower bound (reps) or the recommended weight. */
 private fun target(step: Step, field: Field): Double? = when (field) {
     Field.Weight -> step.ramp?.weight ?: step.recommendedWeight
-    Field.DurationLeft, Field.DurationRight -> step.timed?.low?.toDouble()
+    Field.Duration, Field.DurationLeft, Field.DurationRight -> step.timed?.low?.toDouble()
+    Field.Rir -> null
     Field.DropWeight -> Prefill.dropWeight(step)
     Field.DropReps -> step.drop?.repsLow?.toDouble()
     else -> step.ramp?.reps?.toDouble() ?: Prefill.targetReps(step.target)

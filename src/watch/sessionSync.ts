@@ -4,15 +4,17 @@ import { performedExerciseId, resumedElapsed } from '@/utils/stats';
 import {
   dropApplies,
   dropWeight,
+  effortFor,
   newDrops,
   rampBaseWeight,
   rampStepWeight,
   segmentFinished,
+  withSideDuration,
 } from '@/utils/gymExecution';
 import { migrateRecord } from '@/db/migrations';
 import { prescriptionGroups } from '@/utils/workoutExecution';
 import { EXERCISES, exerciseName } from '@/data/exercises';
-import { bandName, previousResult, setHint } from '@/utils/doubleProgression';
+import { bandName, previousHints, previousResult, setHint } from '@/utils/doubleProgression';
 import type { BandLabels } from '@/utils/doubleProgression';
 import type {
   ExercisePrescription,
@@ -127,7 +129,7 @@ export function applySetFields(set: SetResult, fields: Record<string, unknown>):
     if (empty && rest.length === 0) delete next.drops;
     else next.drops = [drop, ...rest];
   }
-  return next;
+  return 'durationLeft' in fields || 'durationRight' in fields ? withSideDuration(next) : next;
 }
 
 /**
@@ -150,9 +152,9 @@ export function withOwedDrop(
   return { ...set, drops: newDrops(null, dropSet, null) };
 }
 
-/** Entry styles the watch can log: v2 peers know reps only; protocol 3 adds timed sides and walks. */
+/** Entry styles the watch can log: v2 peers know reps only; protocol 3 adds timed sides and walks, 5 holds. */
 export const WATCH_STYLES_V2 = ['reps', 'repsPerSide'];
-export const WATCH_STYLES_EXT = [...WATCH_STYLES_V2, 'timePerSide', 'intervals'];
+export const WATCH_STYLES_EXT = [...WATCH_STYLES_V2, 'timePerSide', 'intervals', 'time'];
 
 type StepV1 = WatchSnapshot['steps'][number];
 interface OrderedStep {
@@ -247,13 +249,33 @@ export type PreviousFor = (exerciseId: string) => ExerciseResult | null;
  * Suggested ramp and drop weights use the phone's own rules (rampBaseWeight / dropWeight with the
  * previous session as fallback), so both screens show the same "≈ weight".
  */
-function stepExtension(row: OrderedStep, previousFor?: PreviousFor): Partial<WatchStepV2> {
+function stepExtension(
+  row: OrderedStep,
+  previousFor?: PreviousFor,
+  hintsFor: PreviousFor | undefined = previousFor,
+): Partial<WatchStepV2> {
   const { prescription: p, set, step, result } = row;
   const ext: Partial<WatchStepV2> = {};
   const full = setStateExt(set);
   const actual: WatchSetStateExt = { ...step.actual };
   const previous = previousFor?.(performedExerciseId(result)) ?? null;
-  const plan = row.rampIndex >= 0 ? p.rampPlan?.[row.rampIndex] : undefined;
+  const ramp = row.rampIndex >= 0;
+  const hint = setHint(
+    hintsFor?.(performedExerciseId(result)) ?? null,
+    ramp ? row.rampIndex : row.working - 1,
+    ramp,
+  );
+  ext.hint = {
+    weight: hint?.weight ?? null,
+    reps: hint?.reps ?? null,
+    repsLeft: hint?.repsLeft ?? null,
+    repsRight: hint?.repsRight ?? null,
+    durationSeconds: hint?.durationSeconds ?? null,
+    durationLeft: hint?.durationLeft ?? null,
+    durationRight: hint?.durationRight ?? null,
+    effort: effortFor(p),
+  };
+  const plan = ramp ? p.rampPlan?.[row.rampIndex] : undefined;
   if (plan) {
     ext.ramp = {
       reps: plan.reps,
@@ -280,6 +302,10 @@ function stepExtension(row: OrderedStep, previousFor?: PreviousFor): Partial<Wat
     actual.durationLeft = full.durationLeft;
     actual.durationRight = full.durationRight;
   }
+  if (p.entryStyle === 'time') {
+    ext.timed = { low: p.durationSecondsLow ?? null, high: p.durationSecondsHigh ?? null };
+    actual.durationSeconds = full.durationSeconds;
+  }
   if (p.entryStyle === 'intervals' && p.intervals) {
     const segment = (s: NonNullable<ExercisePrescription['intervals']>['work']) => ({
       seconds: s.seconds,
@@ -293,6 +319,7 @@ function stepExtension(row: OrderedStep, previousFor?: PreviousFor): Partial<Wat
       work: segment(p.intervals.work),
       recover: segment(p.intervals.recover),
       coolDownSeconds: p.intervals.coolDownSeconds,
+      slowFirst: true,
       // Protocol 4: the phone's clock, so the watch runs the same walk (stripped for older watches).
       clock: intervalClock(set.intervalLog ?? []),
     };
@@ -323,6 +350,8 @@ export function executionStepsV2(
   reviewSetIds: ReadonlySet<string> = new Set(),
   extended = false,
   previousFor?: PreviousFor,
+  /** History for the per-set hints; {@link previousHints} fills holes left by older sessions. */
+  hintsFor?: PreviousFor,
 ): WatchStepV2[] {
   return orderedSteps(day, session, unit).map((row) => {
     const { step, prescription, group } = row;
@@ -335,7 +364,7 @@ export function executionStepsV2(
           ? bandName(step.band as Parameters<typeof bandName>[0], bandLabels).slice(0, 40)
           : null,
       review: reviewSetIds.has(step.setId),
-      ...(extended ? stepExtension(row, previousFor) : {}),
+      ...(extended ? stepExtension(row, previousFor, hintsFor) : {}),
     };
   });
 }
@@ -481,6 +510,7 @@ export async function createWatchSnapshotV2(
         new Set(reviews.map((review) => review.setId)),
         options.extended ?? false,
         (exerciseId) => previousResult(prior, exerciseId),
+        (exerciseId) => previousHints(prior, exerciseId),
       ),
     });
     if (!parsed.success) throw new Error(UNDISPLAYABLE);

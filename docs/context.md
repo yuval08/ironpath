@@ -94,8 +94,8 @@ the two differ, the spec wins.
   the drop; the rest starts after it. The drop is stored separately (`SetResult.drops`),
   and volume, progression and PRs ignore it.
 - **Interval walks (Tue/Thu).**
-  - Plan: 5 min warm-up, 5 × (3 min fast at RPE 6–7 / 3 min recovery at RPE 3–4),
-    5 min cool-down, 40 min in total.
+  - Plan: no warm-up, 5 × (3 min slow at RPE 3–4 / 3 min fast at RPE 6–7),
+    5 min cool-down, 35 min in total.
   - Walking only, never running: fast segments mean more speed or incline.
   - The phone runs a wall-clock segment timer with alerts. On Android, the
     transitions are scheduled as lock-screen notifications.

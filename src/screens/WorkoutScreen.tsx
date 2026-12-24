@@ -12,6 +12,7 @@ import { WarmUp } from '@/components/WarmUp';
 import { FollowAlongVideo } from '@/components/FollowAlongVideo';
 import { EMPTY_PAIN, PainForm } from '@/components/PainScale';
 import { Sheet } from '@/components/Sheet';
+import { SetLoggedSheet } from '@/components/SetLoggedSheet';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   allowOfflinePhoneControl,
@@ -74,6 +75,7 @@ import type {
   ExercisePrescription,
   ExerciseResult,
   PainEntry,
+  SetResult,
   WorkoutDay,
   WorkoutSession,
   WorkoutPlan,
@@ -93,6 +95,11 @@ export default function WorkoutScreen() {
   const [painAfterOpen, setPainAfterOpen] = useState(false);
   const [painDraft, setPainDraft] = useState<PainEntry>(EMPTY_PAIN);
   const [finishing, setFinishing] = useState(false);
+  /**
+   * The set just ticked, whose reps and effort are being asked. Held here because a superset
+   * walks on and collapses the card the set was ticked in.
+   */
+  const [logged, setLogged] = useState<{ prescriptionId: string; setId: string } | null>(null);
   const finishingRef = useRef(false);
   /** What Finish is waiting on, shown on the button while it saves. */
   const [finishStatus, setFinishStatus] = useState<string | null>(null);
@@ -289,6 +296,17 @@ export default function WorkoutScreen() {
       const nextOpen = results.find((r) => !exerciseFinished(r) && !r.skippedReason);
       setExpanded(nextOpen?.prescriptionId ?? null);
     }
+  };
+
+  /** Edits one set of the live session, leaving anything the watch changed meanwhile alone. */
+  const updateSet = (
+    prescriptionId: string,
+    setId: string,
+    update: (set: SetResult) => SetResult,
+  ) => {
+    const live = editor.current()?.results.find((r) => r.prescriptionId === prescriptionId);
+    if (live)
+      updateResult({ ...live, sets: live.sets.map((s) => (s.id === setId ? update(s) : s)) });
   };
 
   /**
@@ -529,6 +547,11 @@ export default function WorkoutScreen() {
     pendingRestSource.current = null;
     rest.start(seconds, upcoming(), { sessionId: session.id, sourceOp });
   };
+  const loggedMember = logged
+    ? blocks
+        .flatMap((block) => block.units.flatMap((unit) => unit.members))
+        .find((member) => member.prescription.id === logged.prescriptionId)
+    : undefined;
   const restNext = rest.remaining != null ? upcoming() : null;
   // Deliberately partial: the user renames only the bands they own, and every
   // consumer resolves a missing key through `bandName`'s default.
@@ -618,6 +641,7 @@ export default function WorkoutScreen() {
                       autoAdvance={settings.autoCollapseCompleted}
                       onChange={updateResult}
                       onRest={startRest}
+                      onSetLogged={(prescriptionId, setId) => setLogged({ prescriptionId, setId })}
                     />
                   ) : (
                     unit.members.map((member) => (
@@ -640,6 +664,9 @@ export default function WorkoutScreen() {
                         }
                         onChange={updateResult}
                         onRest={startRest}
+                        onSetLogged={(setId) =>
+                          setLogged({ prescriptionId: member.prescription.id, setId })
+                        }
                       />
                     ))
                   ),
@@ -759,6 +786,18 @@ export default function WorkoutScreen() {
             </button>
           </div>
         </div>
+      )}
+
+      {logged && loggedMember && (
+        <SetLoggedSheet
+          prescription={loggedMember.prescription}
+          result={loggedMember.result}
+          setId={logged.setId}
+          weightUnit={settings.weightUnit}
+          restRemaining={rest.remaining}
+          onChange={(update) => updateSet(logged.prescriptionId, logged.setId, update)}
+          onClose={() => setLogged(null)}
+        />
       )}
 
       <Sheet

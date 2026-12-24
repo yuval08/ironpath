@@ -114,6 +114,7 @@ const HINT_FIELDS = [
   'reps',
   'repsLeft',
   'repsRight',
+  'durationSeconds',
   'durationLeft',
   'durationRight',
 ] as const;

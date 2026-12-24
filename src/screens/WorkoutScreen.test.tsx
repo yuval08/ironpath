@@ -285,6 +285,133 @@ describe('workout completion failure recovery', () => {
   });
 });
 
+describe('logging a set asks for reps and effort', () => {
+  type Prescription = NonNullable<
+    ReturnType<typeof makePlan>['weeks'][number]['days'][number]
+  >['prescriptions'][number];
+  type Sets = Parameters<typeof makeResult>[1];
+
+  async function open(patch: Partial<Prescription>, sets: Sets) {
+    const owner = makePlan();
+    const prescription = {
+      ...owner.weeks[0]!.days[0]!.prescriptions[0]!,
+      restSeconds: 60,
+      targetRirLow: 1,
+      targetRirHigh: 2,
+      ...patch,
+    };
+    owner.weeks[0]!.days[0]!.prescriptions[0] = prescription;
+    const session = {
+      ...(await db.sessions.get('session_test'))!,
+      syncRevision: 0,
+      warmUpCompletedAt: new Date().toISOString(),
+      results: [
+        makeResult(prescription.exerciseId, sets, {
+          prescriptionId: prescription.id,
+          completed: false,
+        }),
+      ],
+    };
+    await db.sessions.put(session);
+    await db.plans.put(owner);
+    mocks.data = {
+      plan: owner,
+      settings: makeSettings({ autoCollapseCompleted: false }),
+      sessions: [session],
+    };
+    const ui = await render(false);
+    const button = (label: string) =>
+      document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+    const press = async (label: string) => {
+      for (let i = 0; i < 20 && !button(label); i++)
+        await act(async () => new Promise((resolve) => setTimeout(resolve, 25)));
+      await act(async () => button(label)!.click());
+    };
+    const sheet = () => document.querySelector('.set-logged');
+    const saved = async () => {
+      await act(async () => editorSettled());
+      return (await db.sessions.get('session_test'))!.results[0]!.sets;
+    };
+    return { ...ui, press, sheet, saved };
+  }
+  const openSets: Sets = [
+    { id: 'set-1', completed: false, reps: null },
+    { id: 'set-2', completed: false, reps: null },
+  ];
+
+  it('saves the set and rests at once, then stores reps and RIR without touching the rest', async () => {
+    const ui = await open({}, [{ id: 'set-1', completed: false, reps: 8 }, openSets![1]!]);
+    await ui.press('Mark set 1 of 2 complete');
+    expect(ui.host.querySelector('.rest-overlay')).not.toBeNull();
+    expect(ui.sheet()!.querySelector('[role="timer"]')!.textContent).toMatch(/Rest (1:00|0:59)/);
+    expect((await ui.saved())[0]).toMatchObject({ completed: true, reps: 8, rir: null });
+    await ui.press('Reps more');
+    await ui.press('RIR 2');
+    expect((await ui.saved())[0]).toMatchObject({ completed: true, reps: 9, rir: 2 });
+    expect(ui.host.querySelector('.rest-overlay')).not.toBeNull();
+    // Tapping the choice again clears it.
+    await ui.press('RIR 2');
+    expect((await ui.saved())[0]).toMatchObject({ rir: null });
+    await ui.click('Done');
+    expect(ui.sheet()).toBeNull();
+  });
+
+  it('stays away from ramp sets, un-ticking, complete rows and Complete all', async () => {
+    const ui = await open({ rampSets: 1 }, [
+      { id: 'ramp', isWarmUp: true, completed: false, reps: null },
+      { id: 'set-1', completed: false, reps: 8, rir: 1 },
+      { id: 'set-2', completed: false, reps: null },
+    ]);
+    await ui.press('Mark set Ramp 1 complete');
+    expect(ui.sheet()).toBeNull();
+    await ui.press('Mark set 1 of 2 complete');
+    expect(ui.sheet()).toBeNull();
+    await ui.press('Mark set 1 of 2 incomplete');
+    expect(ui.sheet()).toBeNull();
+    await ui.click('Complete all');
+    expect(ui.sheet()).toBeNull();
+  });
+
+  it('times both sides of a hold, logs the seconds held and then asks for RIR', async () => {
+    const ui = await open(
+      { entryStyle: 'timePerSide', durationSecondsLow: 30, durationSecondsHigh: 45 },
+      openSets,
+    );
+    const start = [...ui.host.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Time set 1'),
+    )!;
+    const at = Date.now();
+    const clock = vi.spyOn(Date, 'now');
+    const tick = async (seconds: number) => {
+      clock.mockReturnValue(at + seconds * 1000);
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 150)));
+    };
+    try {
+      clock.mockReturnValue(at);
+      await act(async () => start.click());
+      const text = () => document.querySelector('.hold-timer')?.textContent;
+      expect(text()).toContain('Get ready · Left');
+      await tick(6);
+      expect(text()).toContain('Stop');
+      await tick(37);
+      await ui.click('Stop');
+      expect(text()).toContain('Switch sides · Right next');
+      await tick(43);
+      await tick(90);
+      expect(text()).toBeUndefined();
+    } finally {
+      clock.mockRestore();
+    }
+    expect(ui.sheet()).not.toBeNull();
+    expect((await ui.saved())[0]).toMatchObject({
+      completed: true,
+      durationLeft: 32,
+      durationRight: 45,
+      durationSeconds: 32,
+    });
+  });
+});
+
 describe('drop segments gate the rest (Phase 4)', () => {
   it('starts no rest on the working set, rests on the drop, and un-ticking the drop skips it', async () => {
     const owner = makePlan();

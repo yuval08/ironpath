@@ -57,11 +57,14 @@ object Format {
         return "Drop −${number(plan.reductionPercent)}% · $reps reps"
     }
 
+    /** What was done, without the load: "8", "8 / 8", "45s", "35s / 32s". */
+    fun measured(step: Step, values: Map<Field, Double?>): String = step.measured.joinToString(" / ") {
+        if (it.isDuration) seconds(values[it]) else number(values[it])
+    }
+
     /** "8 × 62.5 kg", "8 / 8", "8" depending on the step's fields. */
     fun setSummary(step: Step, values: Map<Field, Double?>, withUnit: Boolean = true): String {
-        if (step.timedSides) return seconds(values[Field.DurationLeft]) + " / " + seconds(values[Field.DurationRight])
-        val reps = if (step.perSide) "${number(values[Field.RepsLeft])} / ${number(values[Field.RepsRight])}"
-            else number(values[Field.Reps])
+        val reps = measured(step, values)
         val weight = values[Field.Weight]
         if (!step.hasWeight || weight == null) return reps
         return "$reps × ${number(weight)}" + if (withUnit) " ${step.unit}" else ""

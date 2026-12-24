@@ -272,3 +272,16 @@ graph LR
   service is then started by an exact alarm, which is exempt. Without the exact-alarm permission the watch
   posts a notification, and opening the app starts the service. The health type may be refused in the
   background; the service runs as special use and regains heart rate when the app is opened.
+
+## Protocol 5 (hints, holds, slow-first walks, watch 0.8.0 / phone 1.3.0)
+
+Listed in `hello.protocols` as `5` (`WorkStore.PROTOCOL_PLAN`). The envelope is unchanged.
+
+- Step `hint` (optional): `{weight, reps, repsLeft, repsRight, durationSeconds, durationLeft,
+  durationRight, effort}`. The same set last time, as the phone's `setHint()` returns it; every
+  value may be null. `effort` is `rir` or `rpe`; the watch offers its RIR tile only for `rir`.
+- `time` steps are supported: they carry `timed {low, high}` and `actual.durationSeconds`.
+- `intervals.slowFirst: true`: each cycle runs `recover` before `work`. Absent means fast first.
+
+`WorkStore.stripPlan` rewrites a snapshot for a peer on protocol 3 or 4: no `hint`, no
+`slowFirst`, and `time` steps and slow-first walks become `supported: false` (log on phone).
